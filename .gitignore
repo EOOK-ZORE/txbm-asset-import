@@ -1,0 +1,24 @@
+# 忽略大体积与构建产物 —— 只提交源码、脚本和文档
+
+# 资源包与安装包（APK 走 Releases 分发）
+*.apk
+*.zip
+*.tar
+*.tar.gz
+
+# 签名与密钥
+*.jks
+*.keystore
+
+# 反编译 / 构建中间产物
+build/
+out/
+in/
+sdk/
+tools/
+
+# 杂项
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
