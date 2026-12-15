@@ -1,7 +1,8 @@
-# 天下布魔离线版 · 资源导入版 APK 改造说明
+# 天下布魔离线版 · 资源导入版 APK 改造说明（历史设计稿归档）
 
-> 给电脑端操作者。目标：把原版改造成「装好后在手机上点一个按钮，就能把网盘下载的 10G 资源导入进应用私有目录」的版本。
-> 全程不需要 root，不需要 adb。
+> **归档说明**：本文档保留最初的需求分析与原型方案记录。最新生产实现已升级为 `ZipFile` 秒级续传 + SAF 免权限选择 + 原子写盘 + 最小补丁一键构建，实际构建与使用请直接参考 [src/import/com/tkfm/tools/ImportActivity.java](../src/import/com/tkfm/tools/ImportActivity.java)、[docs/BUILD.md](BUILD.md) 和 [docs/USAGE.md](USAGE.md)。
+>
+> 原目标：把原版改造成「装好后在手机上点一个按钮，就能把网盘下载的 10G 资源导入进应用私有目录」的版本，全程不需要 root，不需要 adb。
 
 ---
 
@@ -181,7 +182,7 @@ public class ImportActivity extends Activity {
 
     private void doImport() {
         File zip = new File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOAD),
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 "tkfm-resources.zip");
 
         if (!zip.exists()) {
@@ -267,7 +268,7 @@ AJ=$SDK/platforms/android-34/android.jar
 javac -source 8 -target 8 -bootclasspath "$AJ" -d out \
       src/com/tkfm/tools/ImportActivity.java
 
-$BT/d8 --lib "$AJ" --min-api 26 --output outdex \
+$BT/d8 --lib "$AJ" --min-api 24 --output outdex \
       out/com/tkfm/tools/*.class
 
 mv outdex/classes.dex classes5.dex
@@ -286,8 +287,10 @@ apktool d base.apk -o work --no-src
 ```xml
 <activity
     android:name="com.tkfm.tools.ImportActivity"
+    android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
     android:exported="true"
     android:label="天下布魔 导入资源"
+    android:launchMode="singleTask"
     android:theme="@android:style/Theme.Material.Light">
     <intent-filter>
         <action android:name="android.intent.action.MAIN"/>

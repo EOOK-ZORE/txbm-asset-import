@@ -2,6 +2,7 @@
 
 # 资源包与安装包（APK 走 Releases 分发）
 *.apk
+*.idsig
 *.zip
 *.tar
 *.tar.gz
@@ -10,14 +11,17 @@
 *.jks
 *.keystore
 
-# 反编译 / 构建中间产物
-build/
-out/
-in/
-sdk/
-tools/
+# 反编译 / 构建中间产物（锚定根目录，避免误忽略 src/.../tools 包）
+/build/
+/out/
+/in/
+/sdk/
+/tools/
 
-# 杂项
+# 杂项与编译缓存
+__pycache__/
+*.pyc
+*.class
 *.log
 *.tmp
 .DS_Store

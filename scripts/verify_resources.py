@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""资源包全量校验：逐个比对 tar 内文件与 .source-manifest.json 的 sha256 / size。
+"""资源包全量校验：逐个比对 .zip 或 .tar 内文件与 .source-manifest.json 的 sha256 / size。
 
 用法:
-    python verify_resources.py <resources.tar> [--manifest <path>]
+    python scripts/verify_resources.py <tkfm-resources.zip|tkfm-resources.tar> [--manifest <path>]
 
-manifest 默认从 tar 中读取 `offline-resources/.source-manifest.json`。
+manifest 默认从归档内读取 `offline-resources/.source-manifest.json`（或根目录 `.source-manifest.json`）。
 注意：核对基准是资源包内的 .source-manifest.json（2626 条），
 而不是 APK 里 assets/offline/resource-pack/manifest.json 那份旧清单（2604 条）。
 """
@@ -15,36 +15,86 @@ import json
 import sys
 import tarfile
 import time
+import zipfile
+
+MANIFEST_CANDIDATES = (
+    'offline-resources/.source-manifest.json',
+    '.source-manifest.json',
+)
+
+
+def normalize_name(name):
+    name = name.replace('\\', '/')
+    while name.startswith('./'):
+        name = name[2:]
+    return name
+
+
+def load_manifest_from_zip(zip_path):
+    with zipfile.ZipFile(zip_path, 'r') as zf:
+        names = {normalize_name(n): n for n in zf.namelist()}
+        for cand in MANIFEST_CANDIDATES:
+            if cand in names:
+                with zf.open(names[cand], 'r') as f:
+                    return json.loads(f.read().decode('utf-8'))
+    raise RuntimeError('zip 中找不到 .source-manifest.json')
 
 
 def load_manifest_from_tar(tar_path):
-    with tarfile.open(tar_path, 'r:') as tar:
+    with tarfile.open(tar_path, 'r:*') as tar:
         for member in tar:
-            if member.name == 'offline-resources/.source-manifest.json':
+            if normalize_name(member.name) in MANIFEST_CANDIDATES:
                 f = tar.extractfile(member)
-                return json.loads(f.read().decode('utf-8'))
-    raise RuntimeError('tar 中找不到 offline-resources/.source-manifest.json')
+                if f is not None:
+                    with f:
+                        return json.loads(f.read().decode('utf-8'))
+    raise RuntimeError('tar 中找不到 .source-manifest.json')
+
+
+def iter_archive_files(archive_path, is_zip):
+    """统一产出 (规范化路径, 声明大小, 二进制只读流) 供校验循环消费。"""
+    if is_zip:
+        with zipfile.ZipFile(archive_path, 'r') as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                with zf.open(info, 'r') as f:
+                    yield normalize_name(info.filename), info.file_size, f
+    else:
+        with tarfile.open(archive_path, 'r:*') as tar:
+            for member in tar:
+                if not member.isfile():
+                    continue
+                f = tar.extractfile(member)
+                if f is None:
+                    continue
+                with f:
+                    yield normalize_name(member.name), member.size, f
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('tar', help='tkfm-resources.tar 路径')
-    ap.add_argument('--manifest', default=None, help='可选的清单 json 路径')
+    ap = argparse.ArgumentParser(description='校验资源包 (.zip 或 .tar) 与 .source-manifest.json 的一致性')
+    ap.add_argument('archive', help='tkfm-resources.zip 或 tkfm-resources.tar 路径')
+    ap.add_argument('--manifest', default=None, help='可选的外部清单 json 路径')
     args = ap.parse_args()
 
+    is_zip = zipfile.is_zipfile(args.archive)
     t0 = time.time()
+
     if args.manifest:
         with open(args.manifest, 'r', encoding='utf-8') as f:
             meta = json.load(f)
     else:
-        print('从 tar 中读取清单...')
-        meta = load_manifest_from_tar(args.tar)
+        print(f'从 {"zip" if is_zip else "tar"} 中读取清单...')
+        meta = load_manifest_from_zip(args.archive) if is_zip else load_manifest_from_tar(args.archive)
 
+    # 同时兼容归档带 / 不带 offline-resources/ 前缀
     expected = {}
     for item in meta['files']:
-        expected['offline-resources/' + item['path']] = (item['sha256'].lower(), item['size'])
+        rel = normalize_name(item['path'])
+        expected[rel] = (item['sha256'].lower(), item['size'])
 
-    print(f'清单条目: {len(expected)}  '
+    print(f'格式: {"ZIP" if is_zip else "TAR"}  清单条目: {len(expected)}  '
           f'expected_bundles={meta.get("expected_bundles")}  complete={meta.get("complete")}')
 
     ok = 0
@@ -53,34 +103,42 @@ def main():
     not_in_manifest = []
     missing = set(expected.keys())
     total_bytes = 0
+    last_report = 0
 
-    with tarfile.open(args.tar, 'r:') as tar:
-        for member in tar:
-            if not member.isfile():
-                continue
-            name = member.name.replace('\\', '/')
-            if name not in expected:
-                not_in_manifest.append(name)
-                continue
+    for name, declared_size, stream in iter_archive_files(args.archive, is_zip):
+        rel = name[len('offline-resources/'):] if name.startswith('offline-resources/') else name
+        if rel not in expected:
+            not_in_manifest.append(name)
+            continue
 
-            missing.discard(name)
-            exp_hash, exp_size = expected[name]
-            if member.size != exp_size:
-                bad_size.append((name, member.size, exp_size))
+        missing.discard(rel)
+        exp_hash, exp_size = expected[rel]
+        if declared_size != exp_size:
+            bad_size.append((rel, declared_size, exp_size))
 
-            f = tar.extractfile(member)
-            h = hashlib.sha256()
-            while True:
-                chunk = f.read(1 << 20)
-                if not chunk:
-                    break
-                h.update(chunk)
-                total_bytes += len(chunk)
+        h = hashlib.sha256()
+        actual_size = 0
+        while True:
+            chunk = stream.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+            actual_size += len(chunk)
+            total_bytes += len(chunk)
 
-            if h.hexdigest().lower() != exp_hash:
-                bad_hash.append((name, exp_hash, h.hexdigest().lower()))
-            else:
-                ok += 1
+        if actual_size != exp_size and declared_size == exp_size:
+            bad_size.append((rel, actual_size, exp_size))
+
+        digest = h.hexdigest().lower()
+        if digest != exp_hash:
+            bad_hash.append((rel, exp_hash, digest))
+        else:
+            ok += 1
+
+        if total_bytes - last_report >= 2 * 1024 * 1024 * 1024:
+            last_report = total_bytes
+            print(f'  已校验 {total_bytes / 1073741824:.2f} GB ({ok} 个通过, {time.time() - t0:.0f}s)',
+                  flush=True)
 
     print('')
     print('=' * 50)
@@ -88,8 +146,8 @@ def main():
     print(f'sha256 全部匹配 : {ok}')
     print(f'size 不一致     : {len(bad_size)}')
     print(f'sha256 不一致   : {len(bad_hash)}')
-    print(f'清单有但 tar 缺 : {len(missing)}')
-    print(f'tar 有但清单无  : {len(not_in_manifest)}')
+    print(f'清单有但包内缺  : {len(missing)}')
+    print(f'包内有但清单无  : {len(not_in_manifest)}')
 
     for x in bad_size[:10]:
         print('   [SIZE]', x)
