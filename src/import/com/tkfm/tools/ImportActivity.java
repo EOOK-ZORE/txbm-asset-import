@@ -6,7 +6,10 @@ import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.database.Cursor;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -37,6 +40,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
@@ -46,20 +50,29 @@ import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 /**
- * 资源导入 Activity：把离线资源 zip 解压到 getFilesDir()/offline-resources/，
- * 供游戏 native 层读取。
+ * 单桌面图标智能入口 & 资源导入 Activity：
+ *  - 资源已就绪时，从桌面点击图标直接无感拉起游戏本体 (LicenseActivity) 并退出自身；
+ *  - 资源未就绪、或用户长按桌面图标选择「导入 / 校验资源」快捷方式时，进入导入管理界面。
  *
  * 设计要点：
- *  1. 双模式读取：
+ *  1. 单桌面图标（沿用原游戏图标与名称）+ Android 7.1+ 动态长按快捷方式（ShortcutManager）
+ *  2. 双模式读取：
  *     - 本地 File 路径优先走 ZipFile 随机访问：可提前获知总量、秒级跳过已存在文件（零无效 IO）
  *     - 支持系统文件选择器（SAF）直接选中任意位置的 zip：免「所有文件访问」权限，兼容 Android 7 ~ 15+
- *  2. 原子写盘：先写同目录 .tmp 再 renameTo 目标文件，杜绝中途崩溃留下残缺文件
- *  3. 严格 Zip Slip 规范路径校验，且不误伤文件名中合法包含 ".." 的条目
- *  4. 进程级防并发锁 + PARTIAL_WAKE_LOCK + 屏幕常亮，降低长时间解压中断风险
- *  5. 完整闭环：实时进度条/速率/ETA、支持取消、按 .source-manifest.json 快速校验、
+ *  3. 原子写盘：先写同目录 .tmp 再 renameTo 目标文件，杜绝中途崩溃留下残缺文件
+ *  4. 严格 Zip Slip 规范路径校验，且不误伤文件名中合法包含 ".." 的条目
+ *  5. 进程级防并发锁 + PARTIAL_WAKE_LOCK + 屏幕常亮，降低长时间解压中断风险
+ *  6. 完整闭环：实时进度条/速率/ETA、支持取消、按 .source-manifest.json 快速校验、
  *     一键启动游戏、可选删除资源包释放空间
  */
 public class ImportActivity extends Activity {
+
+    public static final String ACTION_MANAGE_RESOURCES = "com.tkfm.tools.action.MANAGE_RESOURCES";
+    public static final String EXTRA_FORCE_MANAGER = "com.tkfm.tools.FORCE_MANAGER";
+
+    private static final String GAME_ENTRY_CLASS = "com.pinkcore.tkfm.offline.LicenseActivity";
+    private static final String SHORTCUT_ID_MANAGE = "tkfm_manage_resources";
+    private static final int LEGACY_READY_MIN_BUNDLES = 2500;
 
     private static final long GB = 1073741824L;
     private static final long MB = 1048576L;
@@ -72,6 +85,7 @@ public class ImportActivity extends Activity {
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
     private static volatile boolean cancelRequested = false;
 
+    private boolean uiInitialized = false;
     private TextView statusView;
     private TextView progressText;
     private ProgressBar progressBar;
@@ -91,6 +105,94 @@ public class ImportActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // 注册长按桌面图标快捷方式（Android 7.1+），随时可重新进入导入/校验界面
+        registerManageShortcut();
+
+        // 若不是从快捷方式强制进入、且未在导入中、且资源已完整就绪，直接无感秒进游戏
+        if (!isForceManagerIntent(getIntent()) && !RUNNING.get() && isResourcesReady()) {
+            if (launchGameInternal(true)) {
+                finish();
+                overridePendingTransition(0, 0);
+                return;
+            }
+        }
+
+        initManagerUi();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (!uiInitialized) {
+            initManagerUi();
+        } else {
+            refreshEnvironmentStatus();
+        }
+    }
+
+    private boolean isForceManagerIntent(Intent intent) {
+        if (intent == null) return false;
+        return ACTION_MANAGE_RESOURCES.equals(intent.getAction())
+                || intent.getBooleanExtra(EXTRA_FORCE_MANAGER, false);
+    }
+
+    private void registerManageShortcut() {
+        if (Build.VERSION.SDK_INT < 25) return;
+        try {
+            ShortcutManager sm = getSystemService(ShortcutManager.class);
+            if (sm == null) return;
+            Intent manageIntent = new Intent(this, ImportActivity.class);
+            manageIntent.setAction(ACTION_MANAGE_RESOURCES);
+            manageIntent.putExtra(EXTRA_FORCE_MANAGER, true);
+
+            ShortcutInfo.Builder builder = new ShortcutInfo.Builder(this, SHORTCUT_ID_MANAGE)
+                    .setShortLabel("导入 / 校验资源")
+                    .setLongLabel("天下布魔 · 资源导入与校验")
+                    .setIntent(manageIntent);
+            int appIconRes = getApplicationInfo().icon;
+            if (appIconRes != 0) {
+                builder.setIcon(Icon.createWithResource(this, appIconRes));
+            }
+            sm.setDynamicShortcuts(Collections.singletonList(builder.build()));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 毫秒级判断离线资源是否已就绪（供单图标冷启动自动路由使用）：
+     *  1. 存在完整导入标记 .import-done（且不含非零 failed）并存在 .source-manifest.json
+     *  2. 兼容老版本或手动导入：bundle 目录下已有 >= 2500 个文件，自动补写标记并放行
+     */
+    private boolean isResourcesReady() {
+        File targetRoot = new File(getFilesDir(), "offline-resources");
+        if (!targetRoot.isDirectory()) return false;
+
+        File manifest = new File(targetRoot, ".source-manifest.json");
+        File marker = new File(targetRoot, ".import-done");
+        if (marker.isFile() && manifest.isFile()) {
+            try {
+                String content = new String(readAllBytes(marker), StandardCharsets.UTF_8);
+                if (!content.contains("failed=") || content.contains("failed=0")) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // 兼容旧版或 adb 迁入且尚未写入新版标记的情况
+        File androidBundles = new File(targetRoot, "bundle/85/beta/20261012113323/Android");
+        String[] list = androidBundles.list();
+        if (list != null && list.length >= LEGACY_READY_MIN_BUNDLES) {
+            writeImportDoneMarker(targetRoot, list.length, 0L, 0L);
+            return true;
+        }
+        return false;
+    }
+
+    private void initManagerUi() {
+        uiInitialized = true;
         // 10G 解压耗时长，保持屏幕常亮
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -103,7 +205,7 @@ public class ImportActivity extends Activity {
         tip.setText("天下布魔 · 资源导入\n\n"
                 + "方式 A（推荐，免权限）：点「选择资源包」直接选中 tkfm-resources.zip → 点「开始导入」\n"
                 + "方式 B（自动查找）：把 tkfm-resources.zip 放到 内部存储/Download/ → 授予存储权限 → 点「开始导入」\n\n"
-                + "10 GB 约需 5~20 分钟。中途取消或失败可直接重试，已完成文件会自动跳过。");
+                + "导入完成后，下次点桌面游戏图标将直接进入游戏；长按游戏图标可随时再次打开本页面。");
         root.addView(tip);
 
         statusView = new TextView(this);
@@ -192,16 +294,22 @@ public class ImportActivity extends Activity {
 
         log("程序私有目录: " + getFilesDir().getAbsolutePath());
         log("Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
+        if (isResourcesReady()) {
+            log("当前离线资源已就绪，可点「校验已导入资源」核对，或点「启动游戏」直接进入。");
+        }
         refreshEnvironmentStatus();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        refreshEnvironmentStatus();
+        if (uiInitialized) {
+            refreshEnvironmentStatus();
+        }
     }
 
     private void refreshEnvironmentStatus() {
+        if (!uiInitialized) return;
         boolean hasPerm = hasStorageReadPermission();
         File autoZip = findZip();
         detectedZip = autoZip;
@@ -237,6 +345,7 @@ public class ImportActivity extends Activity {
     }
 
     private void updateActionButtons(boolean isRunning) {
+        if (!uiInitialized) return;
         startBtn.setText(isRunning ? "停止导入" : "开始导入");
         pickBtn.setEnabled(!isRunning);
         permBtn.setEnabled(!isRunning);
@@ -395,6 +504,7 @@ public class ImportActivity extends Activity {
     }
 
     private void log(String s) {
+        if (!uiInitialized) return;
         runOnUiThread(() -> {
             if (logView.length() > MAX_LOG_CHARS) {
                 CharSequence cur = logView.getText();
@@ -410,6 +520,7 @@ public class ImportActivity extends Activity {
 
     private void updateProgressUi(long doneBytes, long totalBytes, long processedFiles,
                                   long totalFiles, long writtenBytes, long elapsedMs) {
+        if (!uiInitialized) return;
         final int promille;
         if (totalBytes > 0) {
             long p = (doneBytes * 1000L) / totalBytes;
@@ -505,8 +616,10 @@ public class ImportActivity extends Activity {
             RUNNING.set(false);
             cancelRequested = false;
             runOnUiThread(() -> {
-                startBtn.setEnabled(true);
-                updateActionButtons(false);
+                if (uiInitialized) {
+                    startBtn.setEnabled(true);
+                    updateActionButtons(false);
+                }
             });
             refreshEnvironmentStatus();
         }
@@ -593,20 +706,24 @@ public class ImportActivity extends Activity {
                     stats.processed, stats.doneBytes / (double) GB));
         });
 
-        // 写完成标记（try-with-resources）
-        File marker = new File(targetRoot, ".import-done");
-        try (FileOutputStream fos = new FileOutputStream(marker)) {
-            String info = stats.processed + " files, " + stats.doneBytes + " bytes, failed=" + stats.failed + "\n";
-            fos.write(info.getBytes(StandardCharsets.UTF_8));
-        } catch (Throwable ignored) {
-        }
-
         // 导入结束后自动做一次基于 .source-manifest.json 的快速完整性校验
         boolean verified = verifyAgainstManifest(targetRoot);
         if (verified && stats.failed == 0) {
-            log("资源已就绪！点击「启动游戏」即可进入，之后可删掉 Download 里的 zip 释放 10 GB。");
+            // 仅在全部无失败且校验通过后写入完成标记，下次点桌面图标直接秒进游戏
+            writeImportDoneMarker(targetRoot, stats.processed, stats.doneBytes, 0L);
+            log("资源已就绪！点击「启动游戏」即可进入，下次点桌面图标将直接进游戏（长按图标可再进本页）。");
+            log("确认游戏正常后，可点击「删除本地 zip」释放 10 GB 空间。");
         } else {
             log("建议检查上方日志；若存在缺失，可再次点击「开始导入」补齐。");
+        }
+    }
+
+    private void writeImportDoneMarker(File targetRoot, long processed, long doneBytes, long failed) {
+        File marker = new File(targetRoot, ".import-done");
+        try (FileOutputStream fos = new FileOutputStream(marker)) {
+            String info = processed + " files, " + doneBytes + " bytes, failed=" + failed + "\n";
+            fos.write(info.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
         }
     }
 
@@ -888,7 +1005,10 @@ public class ImportActivity extends Activity {
 
     private void doVerifyOnly() {
         File targetRoot = new File(getFilesDir(), "offline-resources");
-        verifyAgainstManifest(targetRoot);
+        boolean ok = verifyAgainstManifest(targetRoot);
+        if (ok) {
+            writeImportDoneMarker(targetRoot, 0L, 0L, 0L);
+        }
     }
 
     /** 基于 .source-manifest.json 快速核对已落地文件的存在性与文件大小 */
@@ -952,22 +1072,22 @@ public class ImportActivity extends Activity {
     }
 
     private void launchGame() {
+        if (launchGameInternal(false)) {
+            finish();
+        }
+    }
+
+    private boolean launchGameInternal(boolean silent) {
         try {
             Intent intent = new Intent();
-            intent.setComponent(new ComponentName(
-                    getPackageName(), "com.pinkcore.tkfm.offline.LicenseActivity"));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.setComponent(new ComponentName(getPackageName(), GAME_ENTRY_CLASS));
             startActivity(intent);
+            return true;
         } catch (Throwable t) {
-            try {
-                Intent fallback = getPackageManager().getLaunchIntentForPackage(getPackageName());
-                if (fallback != null) {
-                    startActivity(fallback);
-                    return;
-                }
-            } catch (Throwable ignored) {
+            if (!silent) {
+                log("无法拉起游戏入口 (" + GAME_ENTRY_CLASS + "): " + t.getMessage());
             }
-            log("无法直接拉起游戏，请返回桌面点击游戏图标启动: " + t.getMessage());
+            return false;
         }
     }
 

@@ -102,6 +102,10 @@ native 层硬编码读取 `20261012113323`。如果进游戏后「检查资源�
 
 源码在 `src/import/com/tkfm/tools/ImportActivity.java`，零外部依赖（纯 Android SDK API 24+）：
 
+- **单桌面图标智能路由**：
+  - 将桌面唯一 `MAIN/LAUNCHER` 挂载在 `ImportActivity`（不覆盖 `android:label`，沿用原版图标与名称），同时移除原 `LicenseActivity` 的 `LAUNCHER` intent-filter
+  - 冷启动在 `setContentView()` 前毫秒级检查 `.import-done`（兼容旧版或已有 2500+ bundle 目录），资源已就绪则无感直接拉起 `LicenseActivity` 并 `finish()`
+  - Android 7.1+ 通过 `ShortcutManager` 注册动态长按快捷方式「导入 / 校验资源」，复用 `getApplicationInfo().icon`（零硬编码资源 ID），随时可强制打开管理页
 - **双模式读取**：
   - 本地文件走 `ZipFile` 随机访问：先读取中央目录获知精确总文件数/总体积，断点续传直接跳过已存在且大小一致的文件（零磁盘无效 IO）
   - 支持系统文件选择器（SAF `ACTION_OPEN_DOCUMENT`）：免申请「所有文件访问」权限，适配 Android 7 ~ 15+ 且不限制文件名和目录；若所选文件具备本地直读权限还会自动升级为 `ZipFile` 模式
@@ -173,14 +177,13 @@ java -jar apktool.jar b $B\work_import -o $B\step1_import.apk
 .\scripts\verify_apk.ps1 -BaseApk $B\base.apk -TargetApk $B\tkfm-import.apk
 ```
 
-Manifest 中注入的 `ImportActivity` 声明：
+Manifest 中的单图标路由改动（移除 `com.pinkcore.tkfm.offline.LicenseActivity` 的 `LAUNCHER` `<intent-filter>`，并在 `</application>` 前注入 `ImportActivity`）：
 
 ```xml
 <activity
     android:name="com.tkfm.tools.ImportActivity"
     android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
     android:exported="true"
-    android:label="天下布魔 导入资源"
     android:launchMode="singleTask"
     android:theme="@android:style/Theme.Material.Light">
     <intent-filter>
@@ -189,6 +192,8 @@ Manifest 中注入的 `ImportActivity` 声明：
     </intent-filter>
 </activity>
 ```
+
+> 如需旧版双桌面图标行为，可向 `scripts/build.py` 追加 `--dual-icon` 参数。
 
 ---
 

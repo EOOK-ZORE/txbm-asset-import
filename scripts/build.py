@@ -33,7 +33,13 @@ import zipfile
 from pathlib import Path
 
 ACTIVITY_SNIPPETS = {
-    'import': """        <activity android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:exported="true" android:label="天下布魔 导入资源" android:launchMode="singleTask" android:name="com.tkfm.tools.ImportActivity" android:theme="@android:style/Theme.Material.Light">
+    'import_single': """        <activity android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:exported="true" android:launchMode="singleTask" android:name="com.tkfm.tools.ImportActivity" android:theme="@android:style/Theme.Material.Light">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>""",
+    'import_dual': """        <activity android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:exported="true" android:label="天下布魔 导入资源" android:launchMode="singleTask" android:name="com.tkfm.tools.ImportActivity" android:theme="@android:style/Theme.Material.Light">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -46,6 +52,8 @@ ACTIVITY_SNIPPETS = {
             </intent-filter>
         </activity>""",
 }
+
+GAME_LAUNCHER_ACTIVITY = 'com.pinkcore.tkfm.offline.LicenseActivity'
 
 ACTIVITY_CLASS = {
     'import': 'com.tkfm.tools.ImportActivity',
@@ -111,19 +119,59 @@ def run_cmd(cmd, cwd=None, label=None):
         raise RuntimeError(f'命令执行失败 (exit={proc.returncode}): {" ".join(cmd_str)}')
 
 
-def inject_manifest(manifest_path: Path, variant: str):
+def strip_game_launcher_filter(text: str) -> str:
+    """移除原游戏入口 LicenseActivity 的 MAIN/LAUNCHER intent-filter，实现单桌面图标。"""
+    act_pattern = re.compile(
+        r'(<activity\b[^>]*android:name="' + re.escape(GAME_LAUNCHER_ACTIVITY) + r'"[^>]*>)(.*?)(</activity>)',
+        re.DOTALL,
+    )
+    m = act_pattern.search(text)
+    if not m:
+        raise RuntimeError(f'AndroidManifest.xml 中找不到原游戏入口 {GAME_LAUNCHER_ACTIVITY}')
+
+    open_tag, body, close_tag = m.group(1), m.group(2), m.group(3)
+    filter_pattern = re.compile(r'\s*<intent-filter\b[^>]*>.*?</intent-filter>\s*', re.DOTALL)
+
+    def drop_launcher_filter(fm):
+        blk = fm.group(0)
+        if 'android.intent.action.MAIN' in blk and 'android.intent.category.LAUNCHER' in blk:
+            return ''
+        return blk
+
+    new_body, _ = filter_pattern.subn(drop_launcher_filter, body)
+    if new_body == body:
+        print(f'  {GAME_LAUNCHER_ACTIVITY} 已不含 LAUNCHER intent-filter，跳过移除')
+        return text
+
+    replacement = open_tag + new_body + close_tag if new_body.strip() else open_tag[:-1] + '/>'
+    print(f'  已移除 {GAME_LAUNCHER_ACTIVITY} 的桌面 LAUNCHER 入口（转为由 ImportActivity 自动路由）')
+    return text[:m.start()] + replacement + text[m.end():]
+
+
+def inject_manifest(manifest_path: Path, variant: str, dual_icon: bool = False):
     text = manifest_path.read_text(encoding='utf-8')
     cls_name = ACTIVITY_CLASS[variant]
+
+    if variant == 'import' and not dual_icon:
+        text = strip_game_launcher_filter(text)
+
     if cls_name in text:
         print(f'  AndroidManifest.xml 已包含 {cls_name}，跳过重复注入')
+        manifest_path.write_text(text, encoding='utf-8')
         return
-    snippet = ACTIVITY_SNIPPETS[variant]
+
+    if variant == 'import':
+        snippet = ACTIVITY_SNIPPETS['import_dual' if dual_icon else 'import_single']
+    else:
+        snippet = ACTIVITY_SNIPPETS['probe']
+
     idx = text.rfind('</application>')
     if idx < 0:
         raise RuntimeError(f'AndroidManifest.xml 缺少 </application> 标签: {manifest_path}')
     patched = text[:idx] + '\n' + snippet + '\n    ' + text[idx:]
     manifest_path.write_text(patched, encoding='utf-8')
-    print(f'  已注入 {cls_name} 到 {manifest_path}')
+    mode_desc = '双图标模式' if (variant == 'import' and dual_icon) else ('单图标智能路由模式' if variant == 'import' else 'probe 模式')
+    print(f'  已注入 {cls_name} ({mode_desc}) 到 {manifest_path}')
 
 
 def patch_apk_minimal(base_apk: Path, step1_apk: Path, dex_file: Path, out_apk: Path):
@@ -229,6 +277,7 @@ def main():
 
     ap = argparse.ArgumentParser(description='一键构建并校验《天下布魔》离线资源导入版 APK')
     ap.add_argument('--variant', choices=('import', 'probe'), default='import', help='构建变体')
+    ap.add_argument('--dual-icon', action='store_true', help='保留原版与导入器两个桌面图标（默认单桌面图标智能路由）')
     ap.add_argument('--base-apk', required=True, type=Path, help='原始 base.apk 路径')
     ap.add_argument('--sdk-root', type=Path, default=Path(os.environ.get('ANDROID_HOME', '')),
                     help='Android SDK 根目录（默认读取 ANDROID_HOME）')
@@ -302,7 +351,7 @@ def main():
 
         # 2. 注入 manifest
         print('\n>>> [2/7] 注入 AndroidManifest.xml', flush=True)
-        inject_manifest(work_apktool / 'AndroidManifest.xml', args.variant)
+        inject_manifest(work_apktool / 'AndroidManifest.xml', args.variant, dual_icon=args.dual_icon)
 
         # 3. 编译 Java 与打包 classes5.dex
         java_files = sorted(ascii_src.rglob('*.java'))

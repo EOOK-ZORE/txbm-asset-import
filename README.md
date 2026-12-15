@@ -14,8 +14,8 @@
 
 | 改动 | 内容 |
 |---|---|
-| 替换 `AndroidManifest.xml` | 用 apktool 编出的二进制版本，注册一个新的 launcher Activity（含防重建与单任务属性） |
-| 新增 `classes5.dex` | 仅包含 `ImportActivity`，负责把 zip 解压到 `getFilesDir()/offline-resources/` |
+| 替换 `AndroidManifest.xml` | 用 apktool 编出的二进制版本，将桌面唯一 `LAUNCHER` 入口指向 `ImportActivity`（沿用原版图标与名称） |
+| 新增 `classes5.dex` | 仅包含 `ImportActivity`：资源未就绪时进入导入界面，就绪后自动无感直进原游戏，并注册长按快捷方式 |
 
 其余所有条目——`classes.dex` ~ `classes4.dex`、`resources.arsc`、全部 `res/`、`assets/`、`lib/`、加固壳文件——**字节级保持原样**，然后重新 `zipalign` + 签名。
 
@@ -25,6 +25,7 @@ APK 自己的进程当然有权限写自己的私有目录，所以整个导入�
 
 ### 导入器特性
 
+- **单桌面图标智能路由**：桌面只有一个与原版完全一致的游戏图标，避免双图标误删导致数据丢失；首次未导入资源时自动打开导入页，导入完成后点击图标**无感秒进游戏**；Android 7.1+ **长按游戏图标**即可弹出「导入 / 校验资源」快捷方式随时管理
 - **双模式读取**：支持系统文件选择器（SAF）免权限直接选任意目录的 zip（兼容 Android 7 ~ 15+）；本地路径下优先走 `ZipFile` 随机访问，断点续传秒级跳过已存在文件，零无效磁盘读取
 - **原子写盘与防并发**：先写 `.tmp` 校验大小后再原子替换，避免中断残留半截坏文件；进程级互斥锁 + `configChanges` 防止旋转屏幕触发重复导入
 - **完整交互闭环**：水平进度条 / 实时速率 / 预计剩余时间、`PARTIAL_WAKE_LOCK` + 屏幕常亮、可安全停止续传、内置按 `.source-manifest.json` 校验完整性、一键启动游戏、可选二次确认删除本地 10G zip
@@ -60,13 +61,11 @@ APK 自己的进程当然有权限写自己的私有目录，所以整个导入�
 使用者的完整步骤见 [docs/USAGE.md](docs/USAGE.md)，简要流程：
 
 1. 卸载原版（签名不同，无法覆盖安装）
-2. 安装 release 中的 `tkfm-import.apk`
-3. 打开桌面上的**「天下布魔 导入资源」**（与游戏是同一个应用的两个入口）
+2. 安装 release 中的 `tkfm-import.apk`（桌面只会出现**一个「天下布魔初始养成版」图标**）
+3. 首次打开游戏图标，会自动进入资源导入界面
 4. 点**「选择资源包」**选中下载好的 `tkfm-resources.zip`（免权限，任意位置均可）；或把 zip 放到 `内部存储/Download/` 后点「授予权限」自动发现
 5. 点**「开始导入」**→ 等待进度条跑完并自动完成清单校验
-6. 点**「启动游戏」**进入游戏（确认正常后可点「删除本地 zip」释放 10 GB）
-
-⚠️ 两个桌面图标属于**同一个应用**，卸载任意一个都会连游戏和已导入资源一起删除。
+6. 点**「启动游戏」**进入游戏；之后每次点桌面游戏图标都会**直接进游戏**（如需再次打开导入/校验页，长按桌面游戏图标选择「导入 / 校验资源」即可）
 
 ---
 
@@ -87,7 +86,7 @@ python scripts/build.py \
     --out tkfm-import.apk
 ```
 
-脚本会自动完成：跳过 dex 反编译 → 自动注入 Manifest → 编译全部 `.class` 并用 `d8 --min-api 24` 打成 `classes5.dex` → 仅提取二进制 manifest 合成最小补丁 APK → `zipalign` 对齐 → `apksigner` 签名验签 → 全量条目 SHA256 比对断言。
+脚本默认构建**单桌面图标智能路由版**（如需旧版双图标可追加 `--dual-icon`），自动完成：跳过 dex 反编译 → 自动改写 Manifest → 编译全部 `.class` 并用 `d8 --min-api 24` 打成 `classes5.dex` → 仅提取二进制 manifest 合成最小补丁 APK → `zipalign` 对齐 → `apksigner` 签名验签 → 全量条目 SHA256 比对断言。
 
 ### 方式二：分步手工构建
 
