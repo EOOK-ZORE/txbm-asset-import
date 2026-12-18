@@ -24,6 +24,10 @@
 - 将原版「检查资源」+「下载／补齐资源」改为 **「检查资源」+「导入资源」**，不再额外弹出独立导入界面，也不再保留「下载／补齐资源」；
 - 导入完成后自动同步写入精确匹配本机文件毫秒时间戳与核心文件 SHA-256 的 `.prepared.json` 并刷新原版状态，**一步直接亮绿灯就绪，彻底消除「先导入、再补齐」的两步流程**。
 
+
+> [!TIP]
+> **另类版本（带存档工具·全满大满贯版）**：如需在启动页免 Root 管理 `offline-save-v1.pb` 及一键应用全 239 角色满配/全调教 CG/全 50 拼图/全 121 活动章节存档，请查看 [`fullsave`](https://github.com/EOOK-ZORE/txbm-asset-import/tree/fullsave) 分支源码，或前往 [v1.5-import.2 Release](https://github.com/EOOK-ZORE/txbm-asset-import/releases/tag/v1.5-import.2) 下载 `tkfm-import-fullsave.apk`。
+
 > [!NOTE]
 > 本仓库仅存放**源码、构建/校验脚本与文档**。约 363 MB 的改造安装包与约 10 GB 的离线资源包不纳入 Git 历史，请前往 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 获取。
 
