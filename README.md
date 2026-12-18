@@ -3,7 +3,7 @@
 # 天下布魔 · 离线资源自助导入改造
 
 **面向《天下布魔》离线版 v1.5（对应官方 2.3.0-erolabs）的最小侵入式 APK 改造方案**  
-免 Root · 免 ADB · 免连电脑 · 单桌面图标无缝体验
+免 Root · 免 ADB · 原版单界面直接导入 · 一步就绪无需二次补齐
 
 [![Release](https://img.shields.io/github/v/release/EOOK-ZORE/txbm-asset-import?style=flat-square&label=Release)](https://github.com/EOOK-ZORE/txbm-asset-import/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
@@ -18,9 +18,11 @@
 
 ## 简介
 
-《天下布魔》离线版在 native 层将约 10 GB 离线资源的读取路径硬编码为应用内部私有目录（`/data/data/<package>/files/offline-resources/`），导致原版 APK 安装后资源为空，普通未 Root 手机无法自行补齐。
+《天下布魔》离线版在 native 层将约 10 GB 离线资源的读取路径硬编码为应用内部私有目录（`/data/data/<package>/files/offline-resources/`），原版 APK 装好后资源为空，普通未 Root 手机无法自行放入离线包。
 
-本项目在不改动游戏原有逻辑与资源的前提下，为原始 APK 追加一个轻量级 `ImportActivity`（独立 `classes5.dex`），由应用自身将离线资源 zip 解压至私有目录，实现**装好即用、手机端自助完成 10 GB 资源导入**。
+本项目将本地离线资源导入能力**直接融入原版启动页（`LicenseActivity`）的「资源准备」卡片**：
+- 将原版「检查资源」+「下载／补齐资源」改为 **「检查资源」+「导入资源」**，不再额外弹出独立导入界面，也不再保留「下载／补齐资源」；
+- 导入完成后自动同步写入精确匹配本机文件毫秒时间戳与核心文件 SHA-256 的 `.prepared.json` 并刷新原版状态，**一步直接亮绿灯就绪，彻底消除「先导入、再补齐」的两步流程**。
 
 > [!NOTE]
 > 本仓库仅存放**源码、构建/校验脚本与文档**。约 363 MB 的改造安装包与约 10 GB 的离线资源包不纳入 Git 历史，请前往 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 获取。
@@ -29,14 +31,15 @@
 
 ## 功能特性
 
-- **单桌面图标智能路由**：安装后桌面仅保留一个与原版图标、名称完全一致的游戏图标；未导入资源时自动进入导入页，导入完成后点击图标**无感秒进游戏**；Android 7.1+ **长按游戏图标**即可弹出「导入 / 校验资源」快捷方式随时管理。
-- **零侵入最小改动**：不反编译也不修改原版任何 dex、资源或加固壳——仅替换二进制 `AndroidManifest.xml` 并追加 `classes5.dex`，其余全部条目经全量 SHA-256 校验与原版**字节级一致**。
-- **免权限选包 + 高速秒级续传**：
-  - 支持系统文件选择器（SAF）直接选取任意目录的资源包，**无需授予「所有文件访问」权限**，全版本兼容 Android 7 ~ 15+；
-  - 本地存储具备读取权限时自动启用 `ZipFile` 随机访问模式，中断续传**秒级跳过已落盘文件**，避免重复扫描 10 GB。
-- **稳定可靠的大文件落盘**：采用 `.tmp` 原子写盘（校验字节数后再重命名）、严格 Zip Slip 规范路径校验、进程级防并发锁、`PARTIAL_WAKE_LOCK` + 屏幕常亮，支持随时安全停止与续传。
-- **完整交互与一键校验**：实时水平进度条 / 写入速率 / 预计剩余时间（ETA），导入完成自动按 `.source-manifest.json` 核对全部 2,626 个文件，内置一键启动游戏与二次确认清理本地 zip。
-- **全自动跨平台构建链**：提供纯 Python 零第三方依赖的一键构建脚本 `scripts/build.py`，串联反编译、Manifest 改写、编译打包、对齐签名与全量哈希断言。
+- **原版单界面直嵌体验**：桌面仅保留原版唯一游戏图标与启动页，点开直接就是熟悉的「资源准备」界面；复用原版进度条、状态文字与「取消处理」按钮，视觉风格 100% 统一。
+- **一步到位，零二次补齐**：自动按 `.source-manifest.json` 校验 2,626 个文件并生成与原版检查器完全吻合的 `.prepared.json`（修复 ZIP 解压时间戳精度差异导致的二次校验补齐），导入完成瞬间直接点亮「进入游戏」。
+- **完整保留所有辅助交互**：紧贴「资源准备」主按钮行下方提供 1 行同配色紧凑工具栏，涵盖全部本地包管理功能：
+  - **「选资源包」**：系统文件选择器（SAF）免权限选取任意目录 zip（兼容 Android 7 ~ 15+）；
+  - **「存储权限」**：按系统版本一键授予「所有文件访问」或存储读取权限，自动启用 `ZipFile` 高速随机读取与秒级断点续传；
+  - **「删本地包」**：导入就绪后可二次确认删除 Download 中的 10 GB zip 释放空间；
+  - **「导入日志」**：弹窗查看环境状态、实时滚动导入日志，并支持一键「清单校验」修复就绪状态。
+- **稳定可靠的大文件落盘**：`.tmp` 原子写盘 + 写入字节数校验、规范路径 Zip Slip 防护、进程级互斥锁、`PARTIAL_WAKE_LOCK` + 屏幕常亮、导入中拦截返回键误触，支持随时通过「取消处理」安全停止并续传。
+- **极小侵入改动面**：完全不碰 AppGuard 加固壳（`classes.dex`~`classes3.dex`）、`AndroidManifest.xml`、`resources.arsc`、`res/`、`assets/`、`lib/`，仅在未加固的 `classes4.dex` 挂载极少钩子并追加 `classes5.dex`。
 
 ---
 
@@ -50,16 +53,15 @@
 
 ### 使用步骤
 
-1. **安装 APK**：从 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载并安装 `tkfm-import.apk`，桌面将出现唯一的 **「天下布魔初始养成版」** 图标。
+1. **安装 APK**：从 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载并安装 `tkfm-import.apk`，桌面仅出现原版 **「天下布魔初始养成版」** 图标。
 2. **准备资源包**：将 `tkfm-resources.zip`（约 10 GB）下载或拷贝到手机存储任意位置（建议 `内部存储/Download/`）。
-3. **选择并导入**：首次点开游戏图标会自动进入资源导入页：
-   - **方式 A（推荐，免权限）**：点击 **「选择资源包」** 选中 `tkfm-resources.zip` → 点击 **「开始导入」**；
-   - **方式 B（Download 自动识别）**：将 zip 放于 `内部存储/Download/tkfm-resources.zip` → 授予存储权限 → 点击 **「开始导入」**（自动启用 `ZipFile` 极速续传）。
-4. **校验并进入游戏**：约 5 ~ 20 分钟完成导入并自动校验（应显示 `2626/2626 通过`），点击 **「启动游戏」** 进入即可。
+3. **直接导入资源**：打开游戏，在启动页 **「资源准备」** 区域：
+   - **免权限一步导入（推荐）**：直接点击 **「导入资源」**（若未自动找到或未授权，会自动弹出系统文件选择器），选中 `tkfm-resources.zip` 即自动开始导入；也可先点下方 **「选资源包」** 手动指定。
+   - **Download 高速续传模式**：将 zip 放在 `内部存储/Download/tkfm-resources.zip` → 点工具栏 **「存储权限」** 授权 → 点 **「导入资源」**（自动走 `ZipFile` 随机读取，中断重来秒跳已完成文件）。
+4. **就绪并进游戏**：等待原版进度条跑完（约 5 ~ 20 分钟），导入完成后会自动校验并同步 `.prepared.json`，界面直接显示资源已就绪；完成卡密验证后直接点 **「进入游戏」** 即可。
 
 > [!TIP]
-> - 导入完成后，之后每次点击桌面游戏图标都会**直接进入游戏**。如需再次核对或补导资源，**长按桌面图标 →「导入 / 校验资源」**即可重新打开管理界面。
-> - 确认游戏运行正常后，可在管理页点击 **「删除本地 zip」**（或手动删除）释放 10 GB 空间。
+> 确认游戏能正常进入后，可在「资源准备」工具栏点击 **「删本地包」**（或手动删掉 zip）释放约 10 GB 空间；如需查看详细进度记录或对旧版已导资源做快速校验修复，点 **「导入日志」** 即可。
 
 详细操作与排错指南请查阅 **[docs/USAGE.md](docs/USAGE.md)**。
 
@@ -67,15 +69,16 @@
 
 ## 实现原理
 
-直接执行 `apktool b` 会重新编译 `resources.arsc` 及全部 `res/` 文件，可能引入未知兼容性风险。本项目改用**二进制最小补丁合成**策略：
+原版离线启动页逻辑位于未加固的 `classes4.dex`（`com.pinkcore.tkfm.offline.*`）。本项目采用 **「薄钩子（`classes4.dex`）+ 厚桥接（`classes5.dex`）」** 架构：
 
 ```text
 原始 base.apk (364 条目)
- ├── classes.dex ~ classes4.dex   ──▶ 字节级原样保留（不触碰 AppGuard 加固壳）
- ├── resources.arsc & res/        ──▶ 字节级原样保留
- ├── assets/ & lib/               ──▶ 字节级原样保留
- ├── AndroidManifest.xml          ──▶ 替换为 apktool 编译出的二进制 Manifest（单入口路由）
- └── classes5.dex                 ──▶ 新增（store 模式，d8 --min-api 24，零外部依赖）
+ ├── AndroidManifest.xml          ──▶ 字节级原样保留（零改动）
+ ├── resources.arsc & res/        ──▶ 字节级原样保留（零改动）
+ ├── assets/ & lib/               ──▶ 字节级原样保留（零改动）
+ ├── classes.dex ~ classes3.dex   ──▶ 字节级原样保留（不触碰 AppGuard 加固壳）
+ ├── classes4.dex                 ──▶ 仅 7 个 smali 文件施加最小钩子与文案替换（API 24 回编）
+ └── classes5.dex                 ──▶ 新增 OfflineResourceBridge（d8 --min-api 24，零外部依赖）
          │
          ▼
    zipalign -p -f 4  ──▶  apksigner (v1/v2, min-sdk 24)  ──▶  全量条目 SHA-256 校验
@@ -83,11 +86,10 @@
 
 | 校验项 | 改造后状态 |
 |---|---|
-| `resources.arsc` | 与原版 SHA-256 **100% 一致** |
-| `res/` / `assets/` / `lib/` | **0** 文件变更 |
-| 原有 `classes.dex` ~ `classes4.dex` | **0** 文件变更 |
-| 新增内容 | 仅 `classes5.dex`（DEX 037，兼容 Android 7.0+） |
-| AppGuard 加固行为 | 实机验证不校验签名、不拦截新增 dex |
+| `AndroidManifest.xml` | 与原版 SHA-256 **100% 一致** |
+| `resources.arsc` / `res/` / `assets/` / `lib/` | **0** 文件变更 |
+| 加固壳 `classes.dex` ~ `classes3.dex` | **0** 文件变更 |
+| 改动与新增 | 仅 `classes4.dex` 最小钩子 + 新增 `classes5.dex`（DEX 037，兼容 Android 7.0+） |
 
 ---
 
@@ -96,9 +98,9 @@
 ### 前置依赖
 
 - **JDK** 17+（`javac`、`keytool`）
-- **Python** 3.8+（标准库即可，无需额外 `pip` 安装）
+- **Python** 3.8+（仅用标准库，无需 `pip` 安装依赖）
 - **Android SDK**：`build-tools` 34.x（`d8`、`zipalign`、`apksigner`）与 `platforms/android-34/android.jar`
-- **apktool** 2.9+
+- **apktool** 2.9+（仅调用内置 `SmaliDecoder` / `SmaliBuilder` 处理 `classes4.dex`）
 
 ### 一键构建（推荐）
 
@@ -109,7 +111,7 @@ keytool -genkeypair -keystore tkfm.jks -alias tkfm \
         -storepass <password> -keypass <password> \
         -dname "CN=Local APK Build"
 
-# 2. 一键完成反编译、Manifest 改写、dex 编译、最小合成、对齐签名与全量校验
+# 2. 一键完成 classes5 编译、classes4 最小钩子补丁、合成 APK、对齐签名与全量哈希断言
 python scripts/build.py \
         --variant import \
         --base-apk /path/to/base.apk \
@@ -123,9 +125,8 @@ python scripts/build.py \
 <details>
 <summary>常用可选参数 & 资源包转换/校验命令</summary>
 
-- `--variant probe`：构建仅含空页面的最小探针包，用于验证加固是否放行新增 dex。
-- `--dual-icon`：切回旧版双桌面图标模式（默认单桌面图标智能路由）。
-- `--work-dir <ASCII路径>`：手动指定中间目录（默认自动创建纯 ASCII 临时目录，规避 Windows 中文路径导致的 `javac`/`d8` 编码问题）。
+- `--variant probe`：构建仅含空页面的最小探针包，用于验证新版本加固是否放行新增 dex。
+- `--work-dir <ASCII路径>`：手动指定中间目录（默认自动创建纯 ASCII 临时目录，避免 Windows 中文路径引发 `javac`/`d8` 参数编码问题）。
 
 ```bash
 # 将离线资源 tar 转为 store 模式 zip（支持 .tar / .tar.gz）
@@ -141,7 +142,7 @@ java -cp scripts ZipProbe tkfm-resources.zip
 
 </details>
 
-手工分步构建流程与完整验证记录见 **[docs/BUILD.md](docs/BUILD.md)**。
+完整实现细节、smali 钩子说明与校验数据见 **[docs/BUILD.md](docs/BUILD.md)**。
 
 ---
 
@@ -149,24 +150,24 @@ java -cp scripts ZipProbe tkfm-resources.zip
 
 ```text
 txbm-asset-import/
-├── LICENSE                         # MIT 开源协议（适用于本仓库源码与脚本）
+├── LICENSE                             # MIT 开源协议（适用于本仓库源码与脚本）
 ├── README.md
 ├── src/
 │   ├── import/com/tkfm/tools/
-│   │   └── ImportActivity.java     # 核心：单图标路由 + 双模式导入 + 原子写盘 + 清单校验
+│   │   └── OfflineResourceBridge.java  # 核心：原版启动页工具栏、双模式导入、原子写盘、.prepared.json 同步
 │   └── probe/com/tkfm/tools/
-│       └── ProbeActivity.java      # 最小探针 Activity（验证 AppGuard 放行新增 dex）
+│       └── ProbeActivity.java          # 最小探针 Activity（验证 AppGuard 放行新增 dex）
 ├── scripts/
-│   ├── build.py                    # 跨平台一键构建与全量哈希校验脚本（推荐）
-│   ├── build_manifest_patch.ps1    # PowerShell 最小补丁脚本（单次替换 manifest + 追加 dex）
-│   ├── verify_apk.ps1              # 全量条目 SHA-256 比对（异常返回非零退出码）
-│   ├── verify_resources.py         # 资源包（.zip / .tar）全量 SHA-256 校验
-│   ├── tar2zip.py                  # tar → store 模式 zip 转换脚本
-│   └── ZipProbe.java               # ZipFile + ZipInputStream 双模式可读性预检
+│   ├── build.py                        # 跨平台一键构建与全量哈希校验脚本（推荐）
+│   ├── verify_apk.ps1                  # 全量条目 SHA-256 比对（支持 inline / manifest 模式及非零退出码）
+│   ├── build_manifest_patch.ps1        # PowerShell manifest 补丁脚本（用于 probe 探针手工流程）
+│   ├── verify_resources.py             # 资源包（.zip / .tar）全量 SHA-256 校验
+│   ├── tar2zip.py                      # tar → store 模式 zip 转换脚本
+│   └── ZipProbe.java                   # ZipFile + ZipInputStream 双模式可读性预检
 └── docs/
-    ├── USAGE.md                    # 面向终端用户的使用与排错指南
-    ├── BUILD.md                    # 构建决策、验证数据与手工复现说明
-    └── APK改造说明.md               # 最初的需求分析与原型方案（历史设计稿归档）
+    ├── USAGE.md                        # 面向终端用户的使用与排错指南
+    ├── BUILD.md                        # 构建决策、验证数据与实现细节说明
+    └── APK改造说明.md                   # 最初的需求分析与原型方案（历史设计稿归档）
 ```
 
 ---
@@ -186,23 +187,23 @@ txbm-asset-import/
 ## 常见问题
 
 <details>
-<summary><b>Q1：怎么确认 10 GB 资源真的全部导入进去了？</b></summary>
+<summary><b>Q1：为什么现在导入完不用再“补齐一次资源”了？</b></summary>
 
-资源位于应用内部私有目录 `/data/data/com.pinkcore.tkfm.erolabt.offline.growth/files/offline-resources/`，未 Root 时文件管理器不可见（也**不要**去 `Android/data/` 下查看，那里是空的）。长按桌面图标 → **「导入 / 校验资源」** → 点击 **「校验已导入资源」**，显示 `2626/2626 通过 (9.97 GB)` 即完全就绪。
-
-</details>
-
-<details>
-<summary><b>Q2：从旧版（双图标版）覆盖安装新版，需要重新导入 10 GB 吗？</b></summary>
-
-不需要。使用同一签名密钥覆盖安装后，新版启动时会自动识别已有的 `.import-done` 标记或已存在的 bundle 目录，直接秒进游戏。
+原版启动页快速校验（`V.m()`）会严格核对 `offline-resources/.prepared.json` 中每个文件的 `lastModified()` 毫秒时间戳及 3 个核心元数据文件的 SHA-256；而 ZIP 解压的时间戳精度仅为 2 秒，此前会导致原版误判未就绪。新版导入完成后会自动校验 2,626 个文件并用当前真实落盘时间戳原子写回 `.prepared.json`，再立即触发原版快速刷新，一步到位亮绿灯。
 
 </details>
 
 <details>
-<summary><b>Q3：为什么不核对 APK 里的 <code>assets/offline/resource-pack/manifest.json</code>？</b></summary>
+<summary><b>Q2：之前用旧版导入过 10 GB 资源，升级新版需要重导吗？</b></summary>
 
-APK 内置清单是旧版基础清单（仅 2,604 条）；实际离线资源包应以包内的 `offline-resources/.source-manifest.json`（2,626 条，含 2,623 个 `.bundle`）为准。
+不需要。使用同一签名覆盖安装后，如果原版界面提示尚未就绪，只需点「资源准备」下方的 **「导入日志」→「清单校验」**，1 秒内即可自动核对并补齐 `.prepared.json` 索引，直接恢复就绪。
+
+</details>
+
+<details>
+<summary><b>Q3：怎么确认 10 GB 资源真的全部导入进去了？</b></summary>
+
+资源位于应用内部私有目录 `/data/data/com.pinkcore.tkfm.erolabt.offline.growth/files/offline-resources/`，未 Root 时文件管理器不可见（也**不要**去 `Android/data/` 下查看，那里是空的）。直接点 **「检查资源」** 或 **「导入日志」→「清单校验」** 即可核对，正常应显示全部 2,626 个文件通过。
 
 </details>
 

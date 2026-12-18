@@ -8,129 +8,100 @@
 
 | 文件 | 大小 | 说明 |
 |---|---|---|
-| `tkfm-probe.apk` | 约 363 MB | 最小验证包（空 Activity），用于在首次验证加固是否放行新增 dex |
-| `tkfm-import.apk` | 约 363 MB | **主交付物**。带「导入资源」完整界面的版本 |
+| `tkfm-import.apk` | 约 363 MB | **主交付物**。直嵌原版启动页「资源准备」卡片的完整导入版 |
+| `tkfm-probe.apk` | 约 363 MB | 可选最小验证包（空 Activity），用于在升级新版本游戏时验证加固策略 |
 | `tkfm-resources.zip` | 约 9.99 GB | 资源包，store 模式，根目录 `offline-resources/` |
 
 改造包使用自签密钥签名，**不能与原版共存**，安装前必须卸载原版。
 
 ---
 
-## 2. 最小改动构建策略（关键决策）
+## 2. 最小改动构建架构（直嵌原版启动页）
 
-常规流程是 `apktool d --no-src` → 改 manifest → `apktool b` → 追加 dex。
+原版 APK 的离线启动页（`com.pinkcore.tkfm.offline.LicenseActivity` 与资源管理器 `V`）位于未加固的 `classes4.dex` 中，而 AppGuard 加固壳位于 `classes.dex`~`classes3.dex` 及 `assets/`、`lib/`。
 
-实测对比后发现：`apktool b` 会**重新编译 `resources.arsc` 和全部 `res/` 资源**。虽然 aapt2 借助 `public.xml` 保留了资源 ID，但原版 `resources.arsc`（166652 字节）的哈希会变化，引入了不必要的变量。
-
-因此本项目采用更保守的最小补丁路径：
+为了彻底消除「先弹出独立导入页、再进原版页、还要再补齐一次资源」的割裂体验，同时将改动面压到极致，主交付物采用 **「`classes4.dex` 最小钩子 + `classes5.dex` 纯 Java 桥接」** 架构：
 
 ```text
-原始 base.apk
-  ├── 原封不动保留：classes.dex ~ classes4.dex、assets/、lib/、res/、resources.arsc
-  ├── 替换：AndroidManifest.xml（仅从 apktool 回编译产物中取出二进制版本）
-  ├── 新增：classes5.dex（store 模式，d8 --min-api 24 编译）
+原始 base.apk (364 条目)
+  ├── 原封不动保留（字节级零改动）：
+  │     AndroidManifest.xml、resources.arsc、res/、assets/、lib/、classes.dex ~ classes3.dex
+  ├── 最小钩子更新：
+  │     classes4.dex（仅改动 7 个 smali 文件中的极少挂钩行与按钮/提示文案，SmaliBuilder API 24 回编）
+  ├── 新增桥接引擎：
+  │     classes5.dex（store 模式，d8 --min-api 24 编译 OfflineResourceBridge.java）
   └── 重新 zipalign -p -f 4 对齐 + apksigner v1/v2 签名
 ```
 
-全量条目 SHA256 比对结果（`scripts/verify_apk.ps1` 或 `scripts/build.py` 内置校验）：
+### 2.1 `classes4.dex` 精确补丁清单（共 7 个 smali 文件）
+
+| 文件 | 改动内容 |
+|---|---|
+| `LicenseActivity.smali` | 1. 按钮文案 `"下载／补齐资源"` → `"导入资源"`<br>2. `onCreate` 末尾调 `OfflineResourceBridge.onActivityCreated(this)` 挂载工具栏<br>3. `onResume` / `onDestroy` / `onActivityResult` 转发至桥接器<br>4. 新增重写 `onRequestPermissionsResult` 转发至桥接器 |
+| `I.smali` | 将 `pswitch_0`（原「下载／补齐资源」点击事件）直接替换为 `OfflineResourceBridge.onImportButtonClicked(activity)`，不再保留官网补齐入口 |
+| `S.smali` | 原版「取消处理」按钮点击入口优先判断 `OfflineResourceBridge.onCancelButtonClicked()` |
+| `V.smali` | `V.f()` 开头联动 `OfflineResourceBridge.isImporting()`，自动获得原版返回键防误触和按钮防并发保护 |
+| `b.1.smali` / `J.smali` / `u.1.smali` | 将界面残留的「请点下载／补齐资源」等提示语统一替换为「导入资源」引导文案 |
+
+### 2.2 全量条目 SHA-256 校验结果
+
+运行 `scripts/verify_apk.ps1`（或 `scripts/build.py` 内置断言）实测输出：
 
 ```text
+原版条目: 364  产物条目: 365
 新增条目:  classes5.dex、META-INF/<ALIAS>.SF、META-INF/<ALIAS>.RSA
 删除条目:  原签名 META-INF/*.SF / *.RSA
-内容变更:  AndroidManifest.xml、META-INF/MANIFEST.MF
-resources.arsc 与原版一致 : True
-res/ 变更文件数           : 0
-assets/ 变更文件数        : 0
-lib/ 变更文件数           : 0
-原有 dex 变更数           : 0
+内容变更:  classes4.dex、META-INF/MANIFEST.MF
+
+resources.arsc 与原版一致     : True
+AndroidManifest.xml 与原版一致: True
+res/ 变更文件数               : 0
+assets/ 变更文件数            : 0
+lib/ 变更文件数               : 0
+加固壳 dex(1~3) 变更数        : 0
 ```
 
-即：**除 `AndroidManifest.xml`、新增的 `classes5.dex` 和签名文件外，包内其余字节完全未变**。
-
-新 manifest 引用的资源 ID 均存在于原版 `resources.arsc` 中：
-
-| ID | 资源 |
-|---|---|
-| `0x7f080000` | `mipmap/app_icon` |
-| `0x7f0b0006` | `style/UnityThemeSelector` |
-| `0x7f0a0001` | `string/FreeformWindowOrientation_portrait` |
-| `0x7f0a0002` | `string/FreeformWindowSize_maximize` |
-| `0x7f060000` | `integer/google_play_services_version` |
+同时通过 `dexdump -c` 校验新 `classes4.dex` 与 `classes5.dex`（DEX magic 均为 `dex\n037\0`，兼容 Android 7.0+）以及 `zipalign -c -p 4` 与 `apksigner verify`。
 
 ---
 
-## 3. 关键验证结论
+## 3. 彻底消除「导入后再补齐一次」的底层根因
 
-### 3.1 AppGuard 加固实测结论
+分析 `classes4.dex` 中原版快速就绪检查 `V.m()` 后确认：
 
-- 加固壳（`classes.dex`、`assets/39285EFA.dex`、`lib/arm64-v8a/lib39285EFA.so`）**不校验 APK 签名**、**不拦截新增 `classes5.dex`**。
-- `tkfm-probe.apk` 与 `tkfm-import.apk` 均已实机安装运行通过。
+1. `V.m()` 首先核对 `offline-resources/.source-manifest.json` 哈希与 APK 内置 `assets/official-download/manifest.json` 一致（实测二者完全相同，SHA-256 均为 `84a4d38a...`）；
+2. 校验清单声明的 2,626 个文件存在且体积一致；
+3. 读取 `offline-resources/.prepared.json`，**逐一比对 `modified[path]` 与当前落盘文件的精确 `file.lastModified()` 毫秒时间戳**；
+4. 校验 3 个核心元数据文件（`catalog_*.json`、`catalog_*.hash`、`config/85/tkfm-config-1101-62AB2FDF8A.json`）的 SHA-256 与 `.prepared.json` 中记录值一致。
 
-### 3.2 资源清单基准
+**此前之所以导入完还必须“再补齐一次”**，正是因为 ZIP（DOS 时间戳）精度只有 2 秒，解压后的文件 `lastModified()` 与压缩包里附带的旧 `.prepared.json` 毫秒时间戳必然对不上，导致 `V.m()` 返回 `false`。
 
-**核对基准是资源包内的 `offline-resources/.source-manifest.json`（2626 条）**，不是 APK 里的 `assets/offline/resource-pack/manifest.json`（后者是旧的基础清单，只有 2604 条）。
-
-全量校验结果（`python scripts/verify_resources.py tkfm-resources.zip`）：
-
-| 项 | 结果 |
-|---|---|
-| `.source-manifest.json` 文件数 | **2626** |
-| sha256 全部匹配 | **2626 / 2626** |
-| 大小不一致 | 0 |
-| 清单有、包内缺 | 0 |
-| 实际读取量 | 9.97 GB |
-
-**注意 `expected_bundles` 与实际声明差 1**：清单里 `expected_bundles = 2624`，但 `files[]` 实际只声明了 **2623** 个 `.bundle`，`complete = false`。这是原始资源包本身的状态，不是导入造成的，也不影响已声明的 2626 个文件全部落地。
-
-### 3.3 配置里的版本目录差异
-
-资源实际落在 `bundle/85/beta/20261012113323/`，而部分配置文件里写的是另一个日期：
-
-| 文件 | `asset_url` |
-|---|---|
-| `assets/offline/resource-pack/config.json`（APK 内） | `bundle/85/beta/20261012113323` ← 与资源目录一致 |
-| `assets/offline/config-current.json`（APK 内） | `bundle/85/beta/20261103170842` |
-| `config/85/tkfm-config-1101-62AB2FDF8A.json`（资源包内） | `bundle/85/beta/20261103170842` |
-
-native 层硬编码读取 `20261012113323`。如果进游戏后「检查资源」提示版本不符或要求更新，优先排查此项。
-
-资源包内另有 7 个不在清单中的辅助文件（`catalog_*.json/.hash`、`config/85/*.json`、`version/*.json`、`.prepared.json`、`.source-manifest.*`），属于打包元数据，随包一并解压即可，不要删除。
+**根治方案（已内置于 `OfflineResourceBridge.verifyAndSyncPreparedJson()`）**：
+导入完成后，自动核对 2,626 个文件存在性与大小、重算上述 3 个小文件的 SHA-256、采集每个落盘文件**此刻真实的 `file.lastModified()`** 原子写回 `.prepared.json`，随后立刻触发原版启动检查任务（`J` case 9）——`V.m()` 毫秒级返回 `true`，原版界面瞬间亮绿灯就绪。
 
 ---
 
-## 4. 导入 Activity 实现要点
+## 4. `OfflineResourceBridge.java` 实现要点
 
-源码在 `src/import/com/tkfm/tools/ImportActivity.java`，零外部依赖（纯 Android SDK API 24+）：
+源码位于 `src/import/com/tkfm/tools/OfflineResourceBridge.java`，零外部依赖（纯 Android SDK API 24+）：
 
-- **单桌面图标智能路由**：
-  - 将桌面唯一 `MAIN/LAUNCHER` 挂载在 `ImportActivity`（不覆盖 `android:label`，沿用原版图标与名称），同时移除原 `LicenseActivity` 的 `LAUNCHER` intent-filter
-  - 冷启动在 `setContentView()` 前毫秒级检查 `.import-done`（兼容旧版或已有 2500+ bundle 目录），资源已就绪则无感直接拉起 `LicenseActivity` 并 `finish()`
-  - Android 7.1+ 通过 `ShortcutManager` 注册动态长按快捷方式「导入 / 校验资源」，复用 `getApplicationInfo().icon`（零硬编码资源 ID），随时可强制打开管理页
-- **双模式读取**：
-  - 本地文件走 `ZipFile` 随机访问：先读取中央目录获知精确总文件数/总体积，断点续传直接跳过已存在且大小一致的文件（零磁盘无效 IO）
-  - 支持系统文件选择器（SAF `ACTION_OPEN_DOCUMENT`）：免申请「所有文件访问」权限，适配 Android 7 ~ 15+ 且不限制文件名和目录；若所选文件具备本地直读权限还会自动升级为 `ZipFile` 模式
-- **全版本权限兼容**：Android 11+ 支持 `MANAGE_EXTERNAL_STORAGE`，Android 7~10 支持动态申请 `READ_EXTERNAL_STORAGE`，并在 `onResume()` 自动刷新状态
-- **原子写盘与安全防护**：先写同目录 `.tmp`，写完核对字节数后再 `renameTo` 替换目标文件，失败或取消自动删 `.tmp`；使用 `getCanonicalPath()` 前缀做严格 Zip Slip 校验
-- **防中断与防并发**：Manifest 声明 `configChanges` 与 `launchMode="singleTask"`，Java 层使用 `AtomicBoolean` 互斥锁防止并发写盘；运行时持有 `FLAG_KEEP_SCREEN_ON` + `PARTIAL_WAKE_LOCK`（原版 Manifest 已声明 `WAKE_LOCK`）
-- **交互闭环**：水平 `ProgressBar` 实时显示百分比 / 速度 / ETA、支持安全停止、支持按 `.source-manifest.json` 快速校验、支持一键拉起游戏（`com.pinkcore.tkfm.offline.LicenseActivity`）及二次确认删除本地 zip
-- **跳过未完成 `.part` 文件**：仅提示用户等待下载完成，不再误拿 `.part` 尝试解压
-
-`debuggable` 保持 `false`。
+- **原生视觉融合**：在「资源准备」卡片按钮行下方追加 1 行高度 32dp 的深蓝圆角工具栏（`选资源包` / `存储权限` / `删本地包` / `导入日志`）与 1 行紧凑包状态提示（导入中自动隐藏），配色与原版 `g0.I` / `g0.M` 一致，不撑爆原版固定一屏 `E` 布局。
+- **双模式高速解压**：本地可读 `File` 优先走 `ZipFile` 随机访问（毫秒级读目录获知精确总量、秒级跳过已完成文件零无效 IO）；无权限或任意目录走 SAF `ZipInputStream` 流式解压（免权限适配 Android 7 ~ 15+）。
+- **原子写盘与安全防护**：先写 `.tmp` 校验写入字节数后再 `renameTo`，取消或异常自动清理 `.tmp`；严格 `getCanonicalPath()` Zip Slip 防护；跳过未下完的 `.part` 文件并给出提示。
+- **后台保活与并发保护**：`AtomicBoolean` 进程级锁 + `FLAG_KEEP_SCREEN_ON` + `PARTIAL_WAKE_LOCK` + 联动 `V.f()` 返回键保护；导入完成自动清除旧版 `official-resource-download` pending 标记。
 
 ---
 
-## 5. 复现构建命令
-
-### 5.1 推荐：使用跨平台一键脚本 `scripts/build.py`
+## 5. 一键复现构建命令
 
 ```bash
-# 若尚无签名密钥，先生成一个示例自签 keystore（请自行替换口令）
+# 1. 若尚无签名密钥，生成自签 keystore（请自行替换密码）
 keytool -genkeypair -keystore tkfm.jks -alias tkfm \
         -keyalg RSA -keysize 2048 -validity 10000 \
         -storepass <your-password> -keypass <your-password> \
         -dname "CN=Local APK Build"
 
-# 一键完成反编译、manifest 注入、编译 dex、最小合成、对齐、签名与全量哈希校验
+# 2. 一键构建并自动完成全量哈希校验（默认自动在纯 ASCII 临时目录执行，约 15~20 秒）
 python scripts/build.py \
         --variant import \
         --base-apk base.apk \
@@ -139,82 +110,31 @@ python scripts/build.py \
         --keystore tkfm.jks \
         --ks-pass <your-password> \
         --out tkfm-import.apk
+
+# 3. 可选：用 PowerShell 独立复核全量条目哈希（兼容 PS 5.1+，失败返回退出码 1）
+./scripts/verify_apk.ps1 -BaseApk base.apk -TargetApk tkfm-import.apk
 ```
-
-### 5.2 手工分步命令（PowerShell 示例）
-
-请将工作目录 `$B` 设在**纯 ASCII 路径**（如 `C:\tkfm_build`），避免 Windows 下中文路径导致 `javac`/`d8` 参数编码错乱：
-
-```powershell
-$B  = 'C:\tkfm_build'
-$BT = '<ANDROID_SDK_ROOT>\build-tools\34.0.0'
-$AJ = '<ANDROID_SDK_ROOT>\platforms\android-34\android.jar'
-
-# 1. 反编译（跳过 dex）
-java -jar apktool.jar d $B\base.apk -o $B\work_import --no-src -f
-
-# 2. 编译 Activity（--min-api 24 必须与 minSdk 24 一致，且 d8 必须包含全部 *.class 内部类）
-javac -encoding UTF-8 -source 8 -target 8 -classpath $AJ `
-      -d $B\out_import src\import\com\tkfm\tools\ImportActivity.java
-& "$BT\d8.bat" --lib $AJ --min-api 24 --output $B\dex_import `
-      (Get-ChildItem "$B\out_import\com\tkfm\tools\*.class").FullName
-
-# 3. 往 $B\work_import\AndroidManifest.xml 的 </application> 前插入 ImportActivity 声明后回编译
-java -jar apktool.jar b $B\work_import -o $B\step1_import.apk
-
-# 4. 最小补丁：仅替换 manifest + 追加 classes5.dex
-.\scripts\build_manifest_patch.ps1 -Variant import -Root $B
-
-# 5. 对齐 + 签名 + 验签
-& "$BT\zipalign.bat" -p -f 4 $B\b_import.apk $B\b_import_aligned.apk
-& "$BT\apksigner.bat" sign --ks $B\tkfm.jks --ks-pass pass:<your-password> `
-      --key-pass pass:<your-password> --min-sdk-version 24 `
-      --v1-signing-enabled true --v2-signing-enabled true `
-      --out $B\tkfm-import.apk $B\b_import_aligned.apk
-& "$BT\apksigner.bat" verify --print-certs $B\tkfm-import.apk
-
-# 6. 全量条目哈希校验（失败时退出码为 1）
-.\scripts\verify_apk.ps1 -BaseApk $B\base.apk -TargetApk $B\tkfm-import.apk
-```
-
-Manifest 中的单图标路由改动（移除 `com.pinkcore.tkfm.offline.LicenseActivity` 的 `LAUNCHER` `<intent-filter>`，并在 `</application>` 前注入 `ImportActivity`）：
-
-```xml
-<activity
-    android:name="com.tkfm.tools.ImportActivity"
-    android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-    android:exported="true"
-    android:launchMode="singleTask"
-    android:theme="@android:style/Theme.Material.Light">
-    <intent-filter>
-        <action android:name="android.intent.action.MAIN"/>
-        <category android:name="android.intent.category.LAUNCHER"/>
-    </intent-filter>
-</activity>
-```
-
-> 如需旧版双桌面图标行为，可向 `scripts/build.py` 追加 `--dual-icon` 参数。
 
 ---
 
 ## 6. 资源包转换与校验
 
 ```bash
-# tar → store 模式 zip（支持 .tar / .tar.gz）
+# tar → store 模式 zip（自动兼容 .tar / .tar.gz）
 python scripts/tar2zip.py tkfm-resources.tar tkfm-resources.zip
 
 # 全量校验 zip（或 tar）内文件与 .source-manifest.json 的 size & sha256
 python scripts/verify_resources.py tkfm-resources.zip
 
-# 使用 JDK 预验 zip 在 ZipFile + ZipInputStream 两种模式下的可读性
+# 预验 zip 在 ZipFile + ZipInputStream 双模式下的可读性
 javac -encoding UTF-8 scripts/ZipProbe.java
 java -cp scripts ZipProbe tkfm-resources.zip
 ```
 
 资源包概况：
-- 条目总数：2643（10 个目录 + 2633 个文件，含 2623 个 `.bundle`）
-- `catalog`：`catalog_2020.12.07.07.50.36`，`client_build = 85`，`app_min = 191`
-- 离线服务端配置：`ls_url: http://127.0.0.1:27385/ls/`、`game_server_url: http://127.0.0.1:27385/gs/`
+- 清单 `.source-manifest.json`：2,626 条（含 2,623 个 `.bundle`，全量 SHA-256 校验通过，共 9.97 GB）；
+- `expected_bundles = 2624` 与实际声明 2,623 差 1 属于原始资源包本身状态，不影响所有已声明文件完整落盘与就绪；
+- 包内 7 个元数据辅助文件（`catalog_*.json/.hash`、`config/85/*.json`、`version/*.json`、`.prepared.json`、`.source-manifest.*`）随包一并解压，勿删。
 
 ---
 
@@ -222,11 +142,10 @@ java -cp scripts ZipProbe tkfm-resources.zip
 
 | 风险 | 状态与缓解措施 |
 |---|---|
-| AppGuard 拦截新增 dex / 重签 | **已实机验证通过**，不拦截 |
-| apktool 重编破坏资源 | 已规避：仅提取二进制 manifest，`resources.arsc` 与 `res/` 字节级零改动 |
-| Android 7.x dex 兼容性 | 已对齐 `d8 --min-api 24` 与 `apksigner --min-sdk-version 24` |
+| AppGuard 加固拦截 | **已规避**：仅修改未加固的 `classes4.dex` 并追加 `classes5.dex`，不碰加固壳 `classes.dex`~`classes3.dex` 与资源 |
+| Android 7.x dex 兼容性 | `classes4.dex`（`SmaliBuilder` API 24）与 `classes5.dex`（`d8 --min-api 24`）均为 DEX 037，且 `apksigner --min-sdk-version 24` |
 | Android 7~10 存储权限 / 分区存储 | 已支持动态请求 `READ_EXTERNAL_STORAGE` 及免权限 SAF 选择器 |
-| 10G 解压中途旋转/切后台/断电 | 已加 `configChanges` + 互斥锁 + `WakeLock` + `.tmp` 原子落盘 + `ZipFile` 秒级续传 |
-| 存储空间不足 | 首次导入需 zip(10G) + 解压(10G)，导完校验通过后可在导入器内一键删除 zip |
+| 导入后二次补齐 | 已自动按真实落盘 `lastModified()` 与核心文件 SHA-256 同步 `.prepared.json` 并刷新原版状态 |
+| 10G 解压中途中断 | 已加 `WakeLock` + 屏幕常亮 + `.tmp` 原子落盘 + `ZipFile` 秒级续传 |
 
 回退：随时重装原版 `base.apk`（卸载后重装会清除应用数据）。

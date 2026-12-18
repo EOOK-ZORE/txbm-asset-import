@@ -1,23 +1,27 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-    全量条目哈希比对：验证产物相对原始 APK 只改了 AndroidManifest.xml
-    和新增了 classes5.dex，其余字节完全未变。
+    全量条目哈希比对：验证改造产物相对原始 APK 仅改动了允许的极少条目，其余字节完全未变。
 
 .DESCRIPTION
-    逐个计算两个 APK 中每个条目的 SHA256，输出：
-      - 新增条目
-      - 删除条目
-      - 内容变更条目
-    并严格断言 resources.arsc / res/ / assets/ / lib/ / 原有 dex 零变更，
-    且无非预期新增、删除或修改；校验不通过时返回退出码 1。
+    支持两种校验模式（默认 auto 自动识别）：
+      - inline  （原版界面直嵌模式，默认 import 产物）：
+          仅允许变更 classes4.dex、新增 classes5.dex 及重签 META-INF/*，
+          断言 AndroidManifest.xml / resources.arsc / res/ / assets/ / lib/ / classes.dex~classes3.dex 全部零变更。
+      - manifest（probe 探针模式）：
+          仅允许变更 AndroidManifest.xml、新增 classes5.dex 及重签 META-INF/*，
+          断言 resources.arsc / res/ / assets/ / lib/ / 原有全部 dex 零变更。
+
+    校验不通过时返回退出码 1。
 
 .EXAMPLE
     ./scripts/verify_apk.ps1 -BaseApk base.apk -TargetApk tkfm-import.apk
 #>
 param(
     [Parameter(Mandatory = $true)][string]$BaseApk,
-    [Parameter(Mandatory = $true)][string]$TargetApk
+    [Parameter(Mandatory = $true)][string]$TargetApk,
+    [ValidateSet('auto', 'inline', 'manifest')]
+    [string]$Mode = 'auto'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,33 +94,46 @@ Write-Output '=== 内容变更条目 ==='
 if ($changed.Count -eq 0) { Write-Output '  (无)' }
 else { $changed | ForEach-Object { Write-Output ("  * {0}  {1} -> {2}" -f $_, $base[$_].Hash.Substring(0,12), $new[$_].Hash.Substring(0,12)) } }
 
-$arscSame = $false
-if ($base['resources.arsc'] -and $new['resources.arsc']) {
-    $arscSame = $base['resources.arsc'].Hash -eq $new['resources.arsc'].Hash
-}
-$resChanged    = @($changed | Where-Object { $_ -like 'res/*' }).Count
-$assetsChanged = @($changed | Where-Object { $_ -like 'assets/*' }).Count
-$libChanged    = @($changed | Where-Object { $_ -like 'lib/*' }).Count
-$dexChanged    = @($changed | Where-Object { $_ -match '^classes\d*\.dex$' }).Count
+$arscSame = $base['resources.arsc'] -and $new['resources.arsc'] -and ($base['resources.arsc'].Hash -eq $new['resources.arsc'].Hash)
+$manifestSame = $base['AndroidManifest.xml'] -and $new['AndroidManifest.xml'] -and ($base['AndroidManifest.xml'].Hash -eq $new['AndroidManifest.xml'].Hash)
+$resChanged     = @($changed | Where-Object { $_ -like 'res/*' }).Count
+$assetsChanged  = @($changed | Where-Object { $_ -like 'assets/*' }).Count
+$libChanged     = @($changed | Where-Object { $_ -like 'lib/*' }).Count
+$coreDexChanged = @($changed | Where-Object { $_ -in @('classes.dex', 'classes2.dex', 'classes3.dex') }).Count
+$dex4Changed    = $changed -contains 'classes4.dex'
+$hasClasses5    = $new.ContainsKey('classes5.dex')
 
+$resolvedMode = $Mode
+if ($resolvedMode -eq 'auto') {
+    if ($dex4Changed -and $manifestSame) { $resolvedMode = 'inline' }
+    elseif (-not $manifestSame -and -not $dex4Changed) { $resolvedMode = 'manifest' }
+    else { $resolvedMode = 'inline' }
+}
+
+$allowedChange = if ($resolvedMode -eq 'inline') { 'classes4.dex' } else { 'AndroidManifest.xml' }
 $unexpectedAdded   = @($added   | Where-Object { $_ -ne 'classes5.dex' -and -not (Test-IsSignatureEntry $_) })
 $unexpectedRemoved = @($removed | Where-Object { -not (Test-IsSignatureEntry $_) })
-$unexpectedChanged = @($changed | Where-Object { $_ -ne 'AndroidManifest.xml' -and -not (Test-IsSignatureEntry $_) })
-$hasClasses5       = $new.ContainsKey('classes5.dex')
-$manifestChanged   = $changed -contains 'AndroidManifest.xml'
+$unexpectedChanged = @($changed | Where-Object { $_ -ne $allowedChange -and -not (Test-IsSignatureEntry $_) })
 
 Write-Output ''
-Write-Output '=== 关键结论 ==='
-Write-Output ("resources.arsc 与原版一致 : {0}" -f $arscSame)
-Write-Output ("res/ 变更文件数           : {0}" -f $resChanged)
-Write-Output ("assets/ 变更文件数        : {0}" -f $assetsChanged)
-Write-Output ("lib/ 变更文件数           : {0}" -f $libChanged)
-Write-Output ("原有 dex 变更数           : {0}" -f $dexChanged)
-Write-Output ("包含 classes5.dex         : {0}" -f $hasClasses5)
-Write-Output ("AndroidManifest.xml 已更新: {0}" -f $manifestChanged)
+Write-Output ("=== 关键结论 (模式: {0}) ===" -f $resolvedMode)
+Write-Output ("resources.arsc 与原版一致     : {0}" -f $arscSame)
+Write-Output ("AndroidManifest.xml 与原版一致: {0}" -f $manifestSame)
+Write-Output ("res/ 变更文件数               : {0}" -f $resChanged)
+Write-Output ("assets/ 变更文件数            : {0}" -f $assetsChanged)
+Write-Output ("lib/ 变更文件数               : {0}" -f $libChanged)
+Write-Output ("加固壳 dex(1~3) 变更数        : {0}" -f $coreDexChanged)
+Write-Output ("classes4.dex 已更新           : {0}" -f $dex4Changed)
+Write-Output ("包含 classes5.dex             : {0}" -f $hasClasses5)
 
-$passed = $arscSame -and $hasClasses5 -and $manifestChanged `
-    -and ($resChanged -eq 0) -and ($assetsChanged -eq 0) -and ($libChanged -eq 0) -and ($dexChanged -eq 0) `
+$modeCheck = if ($resolvedMode -eq 'inline') {
+    $manifestSame -and $dex4Changed
+} else {
+    (-not $manifestSame) -and (-not $dex4Changed)
+}
+
+$passed = $arscSame -and $hasClasses5 -and $modeCheck `
+    -and ($resChanged -eq 0) -and ($assetsChanged -eq 0) -and ($libChanged -eq 0) -and ($coreDexChanged -eq 0) `
     -and ($unexpectedAdded.Count -eq 0) -and ($unexpectedRemoved.Count -eq 0) -and ($unexpectedChanged.Count -eq 0)
 
 if (-not $passed) {
@@ -129,5 +146,9 @@ if (-not $passed) {
 }
 
 Write-Output ''
-Write-Output '>>> 校验通过：除 AndroidManifest.xml、classes5.dex 与签名外，其余条目字节级零改动。'
+if ($resolvedMode -eq 'inline') {
+    Write-Output '>>> 校验通过：除 classes4.dex（原版启动页最小钩子）、classes5.dex 与签名外，其余全部条目（含 AndroidManifest.xml 与加固壳）字节级零改动。'
+} else {
+    Write-Output '>>> 校验通过：除 AndroidManifest.xml、classes5.dex 与签名外，其余条目字节级零改动。'
+}
 exit 0
