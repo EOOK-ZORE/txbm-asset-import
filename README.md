@@ -3,7 +3,7 @@
 # 天下布魔 · 离线资源自助导入改造
 
 **面向《天下布魔》离线版 v1.5（对应官方 2.3.0-erolabs）的最小侵入式 APK 改造方案**  
-免 Root · 免 ADB · 原版单界面直接导入 · 一步就绪无需二次补齐
+免 Root · 免 ADB · 原版单界面直接导入 · 一步就绪无需二次补齐 · 内置离线存档工具
 
 [![Release](https://img.shields.io/github/v/release/EOOK-ZORE/txbm-asset-import?style=flat-square&label=Release)](https://github.com/EOOK-ZORE/txbm-asset-import/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
@@ -25,13 +25,10 @@
 - 导入完成后自动同步写入精确匹配本机文件毫秒时间戳与核心文件 SHA-256 的 `.prepared.json` 并刷新原版状态，**一步直接亮绿灯就绪，彻底消除「先导入、再补齐」的两步流程**。
 
 
-> [!TIP]
-> **另类版本（带存档工具·全满大满贯版）**：如需在启动页免 Root 管理 `offline-save-v1.pb` 及一键应用全 239 角色满配/全调教 CG/全 50 拼图/全 121 活动章节存档，请查看 [`fullsave`](https://github.com/EOOK-ZORE/txbm-asset-import/tree/fullsave) 分支源码，或前往 [v1.5-import.2 Release](https://github.com/EOOK-ZORE/txbm-asset-import/releases/tag/v1.5-import.2) 下载 `tkfm-import-fullsave.apk`。
-
 > [!IMPORTANT]
 > **10 GB 离线资源包（`tkfm-resources.zip`）不在本仓库及 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 中分发。**
 > - 本仓库仅存放**源码、构建/校验脚本与文档**；
-> - 约 363 MB 的改造安装包（`tkfm-import.apk` / `tkfm-import-fullsave.apk`）与可选满配存档可前往 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载；
+> - 约 363 MB 的改造安装包（内置存档工具的 `tkfm-import-fullsave.apk` / 纯净导入版 `tkfm-import.apk`）与可选满配存档可前往 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载；
 > - 约 10 GB 的离线资源包（`tkfm-resources.zip`）以及自行构建所需的原版 `base.apk` 请自行通过其他渠道获取并准备。
 
 ---
@@ -44,6 +41,7 @@
   - **「选资源包」**：系统文件选择器（SAF）免权限选取任意目录 zip（兼容 Android 7 ~ 15+）；
   - **「存储权限」**：按系统版本一键授予「所有文件访问」或存储读取权限，自动启用 `ZipFile` 高速随机读取与秒级断点续传；
   - **「删本地包」**：导入就绪后可二次确认删除 Download 中的 10 GB zip 释放空间；
+  - **「存档工具」**（按需使用，不点不影响原版存档）：免 Root 读写应用私有目录 `offline-save-v1.pb`，支持一键应用 **全满大满贯档**（全 239 角色 Lv.60/满 5 星/满 5 宝羁绊/精确满潜能 12/6 阶/全 214 名可调教角色全调教房 CG 解锁/全 239 角色限界突破 Lv.20 + 4 档 SP 能力全解锁/全部 50 张拼图/全部 39 个称号/30 主线 + 121 活动章节全通/全 1,161 道具 × 9,999,999）、一键应用 1 级全收集档、SAF 导出/导入 `.pb` 存档、自动备份与一键恢复；
   - **「导入日志」**：弹窗查看环境状态、实时滚动导入日志，并支持一键「清单校验」修复就绪状态。
 - **稳定可靠的大文件落盘**：`.tmp` 原子写盘 + 写入字节数校验、规范路径 Zip Slip 防护、进程级互斥锁、`PARTIAL_WAKE_LOCK` + 屏幕常亮、导入中拦截返回键误触，支持随时通过「取消处理」安全停止并续传。
 - **极小侵入改动面**：完全不碰 AppGuard 加固壳（`classes.dex`~`classes3.dex`）、`AndroidManifest.xml`、`resources.arsc`、`res/`、`assets/`、`lib/`，仅在未加固的 `classes4.dex` 挂载极少钩子并追加 `classes5.dex`。
@@ -60,7 +58,7 @@
 
 ### 使用步骤
 
-1. **安装 APK**：从 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载并安装 `tkfm-import.apk`（或带免 Root 存档工具的另类版 `tkfm-import-fullsave.apk`，两版同签名可随时覆盖切换），桌面仅出现原版 **「天下布魔初始养成版」** 图标。
+1. **安装 APK**：从 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载并安装 `tkfm-import-fullsave.apk`（已内置全部离线导入与可选免 Root 存档工具；如仅需 4 按钮纯净版也可下载同签名的 `tkfm-import.apk`，两版可随时覆盖切换），桌面仅出现原版 **「天下布魔初始养成版」** 图标。
 2. **自行准备 10 GB 离线资源包（不在本仓库与 Releases 内）**：将自行获取的 `tkfm-resources.zip`（约 10 GB，亦支持命名为 `tkfm_resources.zip`）拷贝到手机存储任意位置（建议 `内部存储/Download/`）；若持有的是 `.tar` 格式资源包，可先在电脑端运行 `scripts/tar2zip.py` 转换为 store 模式 zip。
 3. **直接导入资源**：打开游戏，在启动页 **「资源准备」** 区域：
    - **免权限一步导入（推荐）**：直接点击 **「导入资源」**（若未自动找到或未授权，会自动弹出系统文件选择器），选中 `tkfm-resources.zip` 即自动开始导入；也可先点下方 **「选资源包」** 手动指定。
@@ -161,7 +159,7 @@ txbm-asset-import/
 ├── README.md
 ├── src/
 │   ├── import/com/tkfm/tools/
-│   │   └── OfflineResourceBridge.java  # 核心：原版启动页工具栏、双模式导入、原子写盘、.prepared.json 同步
+│   │   └── OfflineResourceBridge.java  # 核心：原版启动页工具栏、双模式导入、原子写盘、.prepared.json 同步与离线存档工具
 │   └── probe/com/tkfm/tools/
 │       └── ProbeActivity.java          # 最小探针 Activity（验证 AppGuard 放行新增 dex）
 ├── scripts/
@@ -233,5 +231,5 @@ GitHub Releases 单文件大小上限为 2 GB，且本仓库仅维护开源改�
 ## 开源协议与免责声明
 
 - 本仓库中的原创源码与构建脚本采用 **[MIT License](LICENSE)** 开源。
-- 本项目仅用于个人离线环境下的资源导入便利化，不修改游戏本体逻辑，不涉及任何付费破解或作弊功能。
+- 本项目仅用于个人离线环境下的资源导入与本地离线存档管理便利化，不修改游戏本体逻辑，不涉及任何联网或付费破解功能。
 - 原始 APK 与游戏资源的全部知识产权归原开发商与发行方所有，请勿用于任何商业分发或侵权用途。

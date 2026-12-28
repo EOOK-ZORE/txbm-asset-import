@@ -43,17 +43,22 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.Inflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
@@ -80,8 +85,17 @@ public final class OfflineResourceBridge {
     private static final int IO_BUF_SIZE = 1 << 20; // 1 MB
     private static final int REQ_PICK_ZIP = 0x544B;
     private static final int REQ_READ_PERM = 0x544C;
+    private static final int REQ_IMPORT_SAVE = 0x544D;
+    private static final int REQ_EXPORT_SAVE = 0x544E;
     private static final int MAX_LOG_CHARS = 32768;
     private static final String TOOLBAR_TAG = "tkfm_offline_import_toolbar";
+
+    private static final String SAVE_FILE_NAME = "offline-save-v1.pb";
+    private static final String SAVE_TMP_NAME = "offline-save-v1.pb.tkfmtmp";
+    private static final String SAVE_BACKUP_DIR = "tkfm-save-backups";
+    private static final String SAVE_LATEST_BACKUP = "latest-offline-save-v1.pb";
+    private static final String ASSET_FULL_SAVE = "offline/local-login/LoginRes.pb";
+    private static final int MAX_SAVE_BYTES = 2 * 1024 * 1024; // 与 libTkfmOffline.so 上限 0x200000 一致
 
     private static final String BUNDLE_BASE_DIR = "bundle/85/beta/20261012113323/Android/";
     private static final String CONFIG_FILE_REL = "config/85/tkfm-config-1101-62AB2FDF8A.json";
@@ -107,6 +121,8 @@ public final class OfflineResourceBridge {
     private static volatile TextView activeDialogLogView = null;
     private static volatile ScrollView activeDialogScrollView = null;
     private static volatile TextView activeDialogEnvView = null;
+    private static volatile AlertDialog activeSaveDialog = null;
+    private static volatile TextView activeSaveSummaryView = null;
 
     private static volatile File detectedZip = null;
     private static volatile Uri pickedUri = null;
@@ -154,6 +170,7 @@ public final class OfflineResourceBridge {
 
     public static void onActivityDestroyed(Activity activity) {
         dismissLogDialogQuietly();
+        dismissSaveDialogQuietly();
         Activity cur = activityRef.get();
         if (cur == activity) {
             activityRef = new WeakReference<>(null);
@@ -162,6 +179,22 @@ public final class OfflineResourceBridge {
     }
 
     public static boolean onActivityResult(Activity activity, int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_IMPORT_SAVE) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                handleImportSaveUri(activity, data.getData());
+            } else {
+                showToast(activity, "已取消导入存档");
+            }
+            return true;
+        }
+        if (requestCode == REQ_EXPORT_SAVE) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                handleExportSaveUri(activity, data.getData());
+            } else {
+                showToast(activity, "已取消导出存档");
+            }
+            return true;
+        }
         if (requestCode != REQ_PICK_ZIP) {
             return false;
         }
@@ -313,12 +346,12 @@ public final class OfflineResourceBridge {
         container.setTag(TOOLBAR_TAG);
         container.setOrientation(LinearLayout.VERTICAL);
 
-        // 1 行超紧凑工具按钮栏：保留原独立界面除「导入/停止」外的全部 4 项交互
+        // 1 行超紧凑工具按钮栏：资源包管理 + 存档工具 + 导入日志
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
-        int gap = dp(activity, 5);
+        int gap = dp(activity, 4);
         Button pickBtn = createCompactButton(activity, "选资源包");
         pickBtn.setOnClickListener(v -> {
             if (RUNNING.get()) {
@@ -348,10 +381,19 @@ public final class OfflineResourceBridge {
             confirmDeleteZip(activity);
         });
 
+        Button saveBtn = createCompactButton(activity, "存档工具");
+        saveBtn.setOnClickListener(v -> {
+            if (RUNNING.get()) {
+                showToast(activity, "正在导入资源，请稍后再操作存档");
+                return;
+            }
+            showSaveToolsDialog(activity);
+        });
+
         Button logBtn = createCompactButton(activity, "导入日志");
         logBtn.setOnClickListener(v -> showLogDialog(activity));
 
-        Button[] btns = new Button[]{pickBtn, permBtn, deleteBtn, logBtn};
+        Button[] btns = new Button[]{pickBtn, permBtn, deleteBtn, saveBtn, logBtn};
         for (int i = 0; i < btns.length; i++) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -383,6 +425,7 @@ public final class OfflineResourceBridge {
         refs.pickBtn = pickBtn;
         refs.permBtn = permBtn;
         refs.deleteBtn = deleteBtn;
+        refs.saveBtn = saveBtn;
         refs.logBtn = logBtn;
         refs.sourceHint = hint;
     }
@@ -390,7 +433,7 @@ public final class OfflineResourceBridge {
     private static Button createCompactButton(Activity activity, String label) {
         Button btn = new Button(activity);
         btn.setText(label);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         btn.setAllCaps(false);
         btn.setSingleLine(true);
         btn.setEllipsize(TextUtils.TruncateAt.END);
@@ -398,7 +441,7 @@ public final class OfflineResourceBridge {
         btn.setMinimumHeight(dp(activity, 32));
         btn.setMinWidth(0);
         btn.setMinimumWidth(0);
-        int ph = dp(activity, 4);
+        int ph = dp(activity, 2);
         int pv = dp(activity, 4);
         btn.setPadding(ph, pv, ph, pv);
 
@@ -660,6 +703,9 @@ public final class OfflineResourceBridge {
                 if (refs.deleteBtn != null) {
                     refs.deleteBtn.setEnabled(canDelete);
                 }
+                if (refs.saveBtn != null) {
+                    refs.saveBtn.setEnabled(!importing);
+                }
                 if (refs.sourceHint != null) {
                     refs.sourceHint.setText(compactHint);
                     refs.sourceHint.setVisibility(importing ? View.GONE : View.VISIBLE);
@@ -725,6 +771,7 @@ public final class OfflineResourceBridge {
             if (refs.pickBtn != null) refs.pickBtn.setEnabled(!importing);
             if (refs.permBtn != null) refs.permBtn.setEnabled(!importing);
             if (refs.deleteBtn != null && importing) refs.deleteBtn.setEnabled(false);
+            if (refs.saveBtn != null) refs.saveBtn.setEnabled(!importing);
             if (refs.sourceHint != null) refs.sourceHint.setVisibility(importing ? View.GONE : View.VISIBLE);
 
             if (initialStatus != null) {
@@ -1555,7 +1602,1108 @@ public final class OfflineResourceBridge {
         Button pickBtn;
         Button permBtn;
         Button deleteBtn;
+        Button saveBtn;
         Button logBtn;
         TextView sourceHint;
+    }
+
+    // ==================== 存档工具（全收集档切换 / 导入导出 / 自动备份与恢复 / 完整性校验） ====================
+
+    private static void showSaveToolsDialog(Activity activity) {
+        dismissSaveDialogQuietly();
+
+        LinearLayout panel = new LinearLayout(activity);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(activity, 14);
+        panel.setPadding(pad, dp(activity, 10), pad, dp(activity, 8));
+
+        TextView summaryView = new TextView(activity);
+        summaryView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        summaryView.setTextIsSelectable(true);
+        summaryView.setText(buildSaveSummaryText(activity));
+        panel.addView(summaryView);
+
+        LinearLayout btnBox = new LinearLayout(activity);
+        btnBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        boxLp.topMargin = dp(activity, 10);
+
+        Button applyMaxBtn = createSaveActionButton(activity, "一键应用：全满大满贯档(全角色/CG/拼图/活动)");
+        applyMaxBtn.setOnClickListener(v -> confirmApplyFullMaxSave(activity));
+
+        Button applyFullBtn = createSaveActionButton(activity, "一键应用：全角色初始收集档 (1级养成)");
+        applyFullBtn.setOnClickListener(v -> confirmApplyFullUnlockSave(activity));
+
+        Button exportBtn = createSaveActionButton(activity, "导出当前存档 (.pb)");
+        exportBtn.setOnClickListener(v -> startExportSave(activity));
+
+        Button importBtn = createSaveActionButton(activity, "导入外部存档 (.pb)");
+        importBtn.setOnClickListener(v -> startImportSave(activity));
+
+        Button restoreBtn = createSaveActionButton(activity, "恢复上次自动备份");
+        restoreBtn.setOnClickListener(v -> confirmRestoreLatestBackup(activity));
+
+        Button resetBtn = createSaveActionButton(activity, "重置为 4 角色初始养成档");
+        resetBtn.setOnClickListener(v -> confirmResetToGrowthSave(activity));
+
+        Button[] actions = new Button[]{applyMaxBtn, applyFullBtn, exportBtn, importBtn, restoreBtn, resetBtn};
+        int gap = dp(activity, 7);
+        for (int i = 0; i < actions.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.topMargin = gap;
+            btnBox.addView(actions[i], lp);
+        }
+        panel.addView(btnBox, boxLp);
+
+        TextView tipView = new TextView(activity);
+        tipView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tipView.setText("提示：操作前请确保游戏未在后台运行。每次覆写或重置前会自动备份原存档到私有备份目录，随时可一键恢复。");
+        LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tipLp.topMargin = dp(activity, 10);
+        panel.addView(tipView, tipLp);
+
+        ScrollView scroll = new ScrollView(activity);
+        scroll.addView(panel);
+
+        activeSaveSummaryView = summaryView;
+
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("离线存档工具")
+                .setView(scroll)
+                .setPositiveButton("关闭", null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            activeSaveDialog = null;
+            activeSaveSummaryView = null;
+        });
+
+        activeSaveDialog = dialog;
+        dialog.show();
+    }
+
+    private static Button createSaveActionButton(Activity activity, String label) {
+        Button btn = createCompactButton(activity, label);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        btn.setMinHeight(dp(activity, 38));
+        btn.setMinimumHeight(dp(activity, 38));
+        btn.setPadding(dp(activity, 10), dp(activity, 7), dp(activity, 10), dp(activity, 7));
+        return btn;
+    }
+
+    private static void dismissSaveDialogQuietly() {
+        AlertDialog d = activeSaveDialog;
+        activeSaveDialog = null;
+        activeSaveSummaryView = null;
+        if (d != null) {
+            try {
+                if (d.isShowing()) d.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void refreshSaveDialogSummary(Activity activity) {
+        if (activity == null) return;
+        final String text = buildSaveSummaryText(activity);
+        activity.runOnUiThread(() -> {
+            TextView tv = activeSaveSummaryView;
+            if (tv != null) {
+                tv.setText(text);
+            }
+        });
+    }
+
+    private static File getSaveFile(Context ctx) {
+        return new File(ctx.getFilesDir(), SAVE_FILE_NAME);
+    }
+
+    private static File getSaveBackupDir(Context ctx) {
+        return new File(ctx.getFilesDir(), SAVE_BACKUP_DIR);
+    }
+
+    private static File getLatestBackupFile(Context ctx) {
+        return new File(getSaveBackupDir(ctx), SAVE_LATEST_BACKUP);
+    }
+
+    private static String buildSaveSummaryText(Context ctx) {
+        File saveFile = getSaveFile(ctx);
+        File backupFile = getLatestBackupFile(ctx);
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
+
+        StringBuilder sb = new StringBuilder();
+        if (!saveFile.isFile() || saveFile.length() <= 0) {
+            sb.append("当前存档：尚未生成 offline-save-v1.pb\n");
+            sb.append("默认行为：首次进游戏将使用 4 角色初始养成模板\n");
+        } else {
+            sb.append("当前存档：offline-save-v1.pb (")
+                    .append(formatSizeBytes(saveFile.length())).append(")\n");
+            sb.append("修改时间：").append(sdf.format(new Date(saveFile.lastModified()))).append("\n");
+            try {
+                byte[] data = readAllBytes(saveFile);
+                SaveSummary s = parseAndValidateSave(data);
+                if (s.valid) {
+                    sb.append("玩家信息：").append(s.playerName.isEmpty() ? "(默认)" : s.playerName)
+                            .append(" · Lv.").append(s.playerLv)
+                            .append(" · VIP ").append(s.vipLv).append("\n");
+                    sb.append("解锁概览：角色 ").append(s.charCount)
+                            .append(" 名（满级 ").append(s.maxLvCharCount)
+                            .append(" · 调教全解 ").append(s.femdomCharCount)
+                            .append(" · 满突破 ").append(s.limitBreakCharCount)
+                            .append("）\n")
+                            .append("收集进度：拼图 ").append(s.jigsawUnlockedCount)
+                            .append("/").append(Math.max(s.jigsawTotalCount, 50))
+                            .append(" · 称号 ").append(s.titleCount)
+                            .append(" · 主线 ").append(s.chapterCount)
+                            .append(" 章 · 活动 ").append(s.eventChapterCount)
+                            .append(" 章 · 道具 ").append(s.itemCount).append(" 种\n");
+                    sb.append("结构校验：通过 (Basic/Bag/Stage/Social Id=1)\n");
+                } else {
+                    sb.append("结构校验：未通过 (").append(s.error).append(")\n");
+                }
+            } catch (Throwable t) {
+                sb.append("读取失败：").append(t.getMessage()).append("\n");
+            }
+        }
+
+        if (backupFile.isFile() && backupFile.length() > 0) {
+            sb.append("最近备份：有 (").append(formatSizeBytes(backupFile.length()))
+                    .append(" · ").append(sdf.format(new Date(backupFile.lastModified()))).append(")");
+        } else {
+            sb.append("最近备份：暂无");
+        }
+        return sb.toString();
+    }
+
+    private static void confirmApplyFullMaxSave(Activity activity) {
+        new AlertDialog.Builder(activity)
+                .setTitle("应用「终极全满大满贯存档」？")
+                .setMessage("将基于原版模板生成完整全解锁存档：\n"
+                        + "• 全 239 名角色 Lv.60 满级、满 5 星、满 5 宝羁绊、立绘差分全开\n"
+                        + "• 潜能精确拉满（SSR/SR 12 阶 · R/N 6 阶）\n"
+                        + "• 全 214 名可调教角色调教满级 + 全部调教房 CG 全解锁\n"
+                        + "• 全 239 名角色限界突破 Lv.20 + 4 档 SP 能力全解锁\n"
+                        + "• 全部 50/50 张拼图全解 + 全部 39 个称号解锁\n"
+                        + "• 全部 30 个主线章节 + 全部 121 个活动章节（1,623 关）全通解锁回忆\n"
+                        + "• 全 1,161 种道具 × 9,999,999 · 玩家 Lv.60 · VIP 15\n\n"
+                        + "写入前会自动备份当前存档，随时可恢复。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认应用", (d, w) -> applyFullMaxSave(activity))
+                .show();
+    }
+
+    private static void applyFullMaxSave(Activity activity) {
+        try {
+            byte[] baseTemplate = readAssetBytes(activity, ASSET_FULL_SAVE);
+            byte[] fullMax = buildFullMaxSaveFromTemplate(baseTemplate);
+            SaveSummary check = parseAndValidateSave(fullMax);
+            if (!check.valid) {
+                String msg = "生成的满配存档校验失败: " + check.error;
+                appendLog(msg);
+                showToast(activity, msg);
+                return;
+            }
+            backupCurrentSaveIfPresent(activity);
+            writeBytesAtomically(activity.getFilesDir(), getSaveFile(activity), fullMax);
+            String msg = String.format(Locale.US,
+                    "已应用全满大满贯档：角色 %d · 拼图 %d · 活动 %d 章 · 称号 %d",
+                    check.maxLvCharCount, check.jigsawUnlockedCount, check.eventChapterCount, check.titleCount);
+            appendLog(msg);
+            showToast(activity, msg);
+            refreshSaveDialogSummary(activity);
+        } catch (Throwable t) {
+            String msg = "应用终极满配档失败: " + t.getMessage();
+            appendLog(msg);
+            showToast(activity, msg);
+        }
+    }
+
+    /** 全部 50 张拼图 ID（35 张主线/插画拼图 + 15 张角色拼图） */
+    private static final int[] ALL_JIGSAW_IDS = new int[]{
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+            19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+            10901, 10903, 10904, 10905, 10906, 10907, 10908, 10911, 10912, 10913,
+            10915, 10916, 10917, 10919, 10920
+    };
+
+    /** Nickname_C 全部 39 个非零称号 ID */
+    private static final int[] ALL_TITLE_IDS = new int[]{
+            1, 2, 3, 101, 102, 103, 104,
+            1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010,
+            2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010,
+            3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008, 3009,
+            4001, 4002, 5001
+    };
+
+    /** 全部 121 个活动章节（1,623 关）Stage.f23 原始 Protobuf 的 zlib+Base64 压缩块 */
+    private static final String[] ALL_EVENT_CHAPTERS_PB_ZLIB_B64 = new String[]{
+            "eNrt2nlsJMtdwHG19ykqpACPUYiSKKC3AqH3UAQkCiKAEEIIhBDiDxShPBFEEBGKUBAvAsShCHnt8X2svet7fY3v256xx57bc4/v",
+            "+z7H4/tcH+v1bTPV/TX/RWP+4w/++qimqqurqqvrV909NuUzEaf7odCXKV/5nEgqUz782ajJmIKpmIbpmIGZ2IMWtKIHvVKbchIn",
+            "PtAdxImulGfRH80pz9TMbuxBC1rRhnZ0oBN70Y0e9KIP/RjAIIawHwdwEIdwGEdwFMdwHCdxCqdxBmdxDudxARdxGVdwFcO4hhFc",
+            "xw3clNqUXEV8TpepiI4KeaWNFdoVMWEnmrEbLWhFF67jBm7iFh7iEb7FYzypUGfCR0LovipqrHHRn2qtcR/KptVFlUXqpTbFqIif",
+            "0rUoIq9SZuZXascXYCEWYTG+wRD2YT8O4CCO4wRO4hRO4wzO4hzO40Kl2i/DM/F5XekzkbevNnqfRmMhFmExluAbLMUyLMcKrEQD",
+            "VmE11mAt1mF9VNmuEOk+7McBHMQhHMYRHMUxHMcJnMQpnMYZnMU5nMcFXMQlXMYVXMUwrmEE13EDN3FrX71IVkX8tK5LEZfqzLri",
+            "Cl7jDd7iHd7jA8YbNF9gAiaiHpuxBVuxDdvRjN3Ygxa0GhRu55+Rt/OSQTZ+mcwVXMUwrmEE13EDX1Zp5mAuvsJiLME3WIplVWqj",
+            "PhMfRmOJu0o2yUOWF33oxwAGMYR9VdrkPCP9Ds/xDu+1U35J/JzuC6IlLFeQ1rC2crSF1ZUjTRE/r9MroqZa1ldbrdVbV81NgA3Y",
+            "iE3YjC3Yim3YTn2zpOdwDSO4Xq22s1gRX9TlKSK1Rh6UVqMdnF5DIMVMzMJsfIk5mMvxdtIOdKILAxjEEPZhf83jnfAleSccqI07",
+            "pPIjCr3FYzzBUzzDd3iO7/ECL6m3opblCw1YhdXYiE3YjC3YWqs2/gfiy7rvi7FaWfV4rXaKCYpM4hRO4wzOUj6xjpsVkzALs+sI",
+            "V195Qrj6qgxXXXUy08zx3diDFrSiDe3oQCe6sBfd6EEv+tBfp/Vrm/QOnuApnmn9+p74Bd13RVG9PKS4Xju0pJ5bHUuxDMuxAivR",
+            "gFVYLetTI+Iv/n9E/D8eEaOL1EdykbpVZ8IdM+GeK/mA8Q1EPEzARNQ3aMe1k+5AI5qwE61oQzs60Nnw2LjnsnHhBln5GieJUGgd",
+            "N3ATt3Abd3CX4183auk8zMcCLMNyrMBKNDSyMvxSrJUhGo5+RYYjf6PMDHB8EEPYh/04gIM4hMM40qj144L0JV7hNb5o4mI10d6P",
+            "Y7XXo4hf1TkU0dAkMxubtPM0UU8ztmArtmE7dqARTdiJXWim/kXSS7iMK7iKm7iF27iDu1o/f0N8Tfc1oS+R/Uwq0fqZjCmYimlS",
+            "m/It8Wu6b4q5iDxkPqINyQIu4hIu40rkcch+XQ5ZZrOsL6tZ61J2M0EcczAXX+FrzMN8LMBCLMJiLOE8vaTd6EEv9uMADuIQDjer",
+            "QxaviK/rfiyO1T6cUPcpZc7wHZ7je7zAS7zi+OoWFmBsxTZsx44Wpuc3Yk3P6Ab4N+UG2NIqM62trCFoRye60I0eDOI+HuAhHuE5",
+            "vscLvMSrVoXo/1sy+pe2yUaVtWmdL29j7cBKNGAVVmMN1mId9dTjKL+P4zwu4CIu4TKu4CqG2xjsb8Ua7M/E70Q39vHtMutFu9aK",
+            "hHaWfdRjEiZjCuU7SXehGZ3owt52tnW/G93Wbain3CRrC7dxB3dxD/fxAA+xsIOBx6oOBuD3Yg1ANPj8vgw+fR0ys79D69IA9Qzi",
+            "EA7jCI7iGI5z/A3pW7zDe0wyMpSYgqmYZlTb36iIP9DVKKLFKCttNWqVt1GoHTvQiCbsxC40Yzf2UN8q6TCuYQTXcRf3cB8PjAz2",
+            "H8YabIMi/khXqogck8zMNWnnf2VimcQ8zMcCLMQiLOZ4H2k/BjCIIRzGERzFMRw30Y8/jvYj1Sb7kWbT2p+OGTa1H7uK+BPdhiLe",
+            "qf045/j3eIGXeIXXeIO3eIf3+IDxnUR4TMBE1GMSJmMK1mMDNmITGtGEndiF5k7G409jryJ/Fl1F5jpl1nyndlUWqGURl3AZV3AV",
+            "w7iGEczoYjZgQdfjrfHn8tZwdMmTObu0k7oo1Itu9KAXfejHAAYxRH1vSR/jCZ7iGV7hNd7gbddj9PgLGT0qzbJSg1mrvMpMdMAa",
+            "rMU6rMcGbMQmbKa+SdJTOI0zOIvLuIKrGMY1M9f929HrPmaX133crl33Cbt23SftXPe/lJ8YutVPDN1aK5K7mYWYimmYjhmYiVmY",
+            "TT09pC1o7VZb9bH4ju6Xxa1TturOqbXmHh8w3qXu9z4Wnz696F9Fiza4ZdFGt5bVhM3Y4qbod59aNPpg8NfywWBHHaBdOrZHh/bx",
+            "AA/xCN/iMZ7gKfW86eHRGcuwHGuxrkd7r/iB+Btd5gdi41oNvNcEXtzGHdzFPdzHAzzEI3yLx3iCp3iG7/Ac3+PFtdapS7zi92u8",
+            "wVu8w3t8wPgbYgUWYTGW4BssxTIsxwqsRANWYTXWYC3WYT02YCM2YTO2YCu2YTt2oBFN2Im96EYPetGHfgxg8EadFN8Rf6v7ttBv",
+            "qk9Rm9rkTcYUTMU0TMcMzMQszN6M097f/p3uC+LYI6s+8WhZpx6yvv+Ts/4+mlXql1llfi2r3P/4DPYD+Qw21CMnyHCPNlFGmOWj",
+            "OIbjOIGTOIXTOIOzOIfz1P9AOt5CMMYETMQ0TMcMzMQsy+ML2X+QL2Q7LOrHOjJN2IldaMZu7EELWtGGdnSgE9dxAzdxCw/xCN/i",
+            "MZ5YiAg/jLUT+Ej8Y6wiJ3Hin+RHYodRFnIatUwX9qIbPehFH/oxgEEMYR/24wAO4hAO4wiO4hiO4wRO4hRO4wzO4hzO4wIu4hIu",
+            "4wquYhjXMILruIGbuIXbuIO7RjUURXcgP1I/tlrVt7RWbXIXWFktsQiLsQTfYCmWYTlWUF+IdB/24wAO4jhO4CRO4bT1cY/3z3KP",
+            "d6k2+oqTXFPoBm/xDu/xAeNt3LmYYNPqaSbdgq3Yhu1oxm7sQQtabXyv+tfoytXlkJPa7NAGv9vx+Iz5b/IZc8mmftLj/Cscv4ph",
+            "XMMIruMGbuIWbuMO7uIe7nO+l3YuLlbbuan/I3rHhl2y3Wsu7Y6NuJhsLm7q/4xV5N/Fj3X/Itx29QOhXTuhlxP50I8BDGII+7Af",
+            "B3AQz/AOUxzEsP+KxrChLdm64S3uZhzFMRzHCZzEKZzGmS21V18W8cpPilQmRegVeUvVONSvkA6+QjrYAGADNmITNmMLtmIbtlPf",
+            "LOk5nMcFXMQ1jOA6buCmNlhNikhW5D2V6lTfjDr5XOkkamEmZmE2vsQczOV4O2kHOtGFvRjAIIawD/txwKm29rlIVaIzLz4gx/9F",
+            "QBv/BEwMqCvbc5GuxAo5z0VGzDI/EllK9GHmQB2XQ/p1RHve4jGe4Cme4Ts8x/fUU+FiO4kGF/3LVmI9Y30icpSnPsZ8Kl4p0Xuh",
+            "Y1uWNW5r9ZmwE7vQjN3Ygxa0om1brTsSJ/IU3VKcGEtTW5tGa9NoLU7hNM7gLM7hPC7gIi7hMq7gKoZxDSO4jhu4SfsS07W0HpMw",
+            "GVMwFdMwHTMwE7MwG19iDubiK3yNeZiPBViIRenq1bYpokCRG8Qxl/rZ28Vnb+bNJE7hNM7gLM7hPC7gIi5Rb2Ivr5IwCZMxBbMw",
+            "G19iDub2qvP5U1Eo51/ejpwh+TvaFSjAQizCYizBN1iKZVi+o86/6HpbrK63Xb3q7O3VetBNC3rQgla0oR0d6EQX9lLfNukd3MU9",
+            "3McTPMUzfIfn2oh8IkqUp74uKFFEhSL3CUVudXzcfK93swnDUizDcqxAA8cNkh7CYRzBUZzGGZzFOZx3s1ZVyrVqyit7Mu3l7sZZ",
+            "L2uxIWaZT0W1nCOX6hy54hpf4w3e4h3e4wPG72q+wIRdte49RdQq8sVsnl6dgXotN6TnmQDHcQIncQqncQZncQ7ncQEXcQmXcQVX",
+            "MYxrGMF13MBN3MJt3MFdPVGtLmZ09CqiUZFPzbfqnLpjbtxzbR8w3sMeGRMwEfWYhMmYgqmY7uEfAqQ70Igm7EQr2tCODnR6mHtN",
+            "MeP3gCJaFJ1fEWGP+jcCWhKhpnXcwE3cwm3cwV3cw308wEM84jyvvXy8wHwswEIsw3KswEo0eNUelzwTrdG14JmoNMk+G0xan6tM",
+            "Wp+rsQZrsQ7rsQEbsQmbsQVbsQ3bsQONaMJO7EIzdmMPWtCKNrSjA53owl50owe96EM/BjCIIezDfhzAQRzCYRzBURzDcZwwsc61",
+            "x9y3VSnCqMiPXX6v+rcQrzZPglznEPZhPw7gIA7hMMdfkL7EK7zGG3zh407GRNRjko/4ZHry7vIT0fm/2Ima5Sq/tCvLLrNKr+Aq",
+            "hnENI7iOG7iJW7u0o+fJMfUTYXly2d8WNkX3TdHgU/8W4+NvMYxXM7ZgK7b5FG1G2GNGvuizl1N99sr0q/8i8fMvEj97KszBXHyF",
+            "rzEP87GAenpJu9GDXvRhPw7gIA7hsJ811xUzukTnuFud48dqj05oySk1neE7PMf3eIGXeMXx1QFermMt1mE9tmIbtmMHGgNqT14p",
+            "wqPIf5Rcjqp7jlH2HKNaX27wFu/wHh8wfkzzBSZgIuoxCZMxBVMxbewxMvvUyDwVkK2ZDmh9n6HtsziH87iAi7iEy7iCqxjGNepP",
+            "CRKxMQ3TMQNz8RW+xjzMDzJL/DEjc3TnHlR37pag+lwZ1FpioyY7OtCJLuxFN3rQiz7q2yd9gId4hG/xHN/jBV7iVZBnmZBcwdx7",
+            "smeePa1nXvShHwMYxBD2YT8O7BE/+mPGj+di4AllhpRYb+aei+GYZaIr06i6MpWG1CevEH9vCrFHwUo0YBVWYw3WYh31jJIew3Gc",
+            "wEmcxwVcxCVcDjHnxmSPMtW3clkerUfZvJ17+T9v5ybUORffpz4n9PHXpj6iIeoxCZMxBVMxDdMxg/o6SXehGbuxB53owl50o6eP",
+            "nk3Knll8smdWH+9ffOyZfI/Xalq9VhtqzzZpyRY1beMO7uIe7uMBHuIR9RT28ykAi7EE36ABq7Aaa7BW+t+cpc6J"
+    };
+
+    /** 基于原版 LoginRes.pb 模板按官方配置表精确生成全满大满贯存档（全角色/调教CG/拼图/称号/活动章节） */
+    private static byte[] buildFullMaxSaveFromTemplate(byte[] baseLoginRes) throws IOException {
+        // 与实机 10215 逐字节一致的 LimitBreakInfo (Lv.20 + 4 档 SP 技能全解锁)
+        final byte[] lbInfoBytes = new byte[]{
+                0x08, 0x14,
+                0x1A, 0x06, 0x08, 0x05, 0x10, 0x03, 0x18, 0x01,
+                0x1A, 0x06, 0x08, 0x0A, 0x10, 0x03, 0x18, 0x01,
+                0x1A, 0x06, 0x08, 0x0F, 0x10, 0x03, 0x18, 0x01,
+                0x1A, 0x06, 0x08, 0x14, 0x10, 0x07, 0x18, 0x02
+        };
+
+        final byte[] jigsawSaveBytes = buildAllJigsawSaveBytes();
+        final byte[] allTitlesPacked = buildAllTitlesPackedBytes();
+        final byte[] allEventChaptersPb = inflateEventChaptersPb();
+
+        ByteArrayOutputStream outTop = new ByteArrayOutputStream(baseLoginRes.length + 28672);
+        PbCursor top = new PbCursor(baseLoginRes, 0, baseLoginRes.length);
+        while (top.hasMore()) {
+            int fieldStart = top.pos;
+            long tag = top.readVarint();
+            int f = (int) (tag >>> 3);
+            int wt = (int) (tag & 7);
+            if (f == 2 && wt == 2) {
+                long len = top.readVarint();
+                if (len < 0 || top.pos + len > top.end) throw new IOException("Bag 越界");
+                int bagStart = top.pos;
+                int bagEnd = bagStart + (int) len;
+                top.pos = bagEnd;
+
+                ByteArrayOutputStream outBag = new ByteArrayOutputStream((int) len + 16384);
+                PbCursor bag = new PbCursor(baseLoginRes, bagStart, bagEnd);
+                while (bag.hasMore()) {
+                    int bFieldStart = bag.pos;
+                    long bTag = bag.readVarint();
+                    int bf = (int) (bTag >>> 3);
+                    int bwt = (int) (bTag & 7);
+                    if (bf == 3 && bwt == 2) {
+                        long cLen = bag.readVarint();
+                        if (cLen < 0 || bag.pos + cLen > bag.end) throw new IOException("Char 越界");
+                        int cStart = bag.pos;
+                        int cEnd = cStart + (int) cLen;
+                        bag.pos = cEnd;
+
+                        byte[] maxedChar = upgradeCharacterToMax(baseLoginRes, cStart, cEnd, lbInfoBytes);
+                        writePbBytesField(outBag, 3, maxedChar);
+                    } else if (bf == 4 || bf == 5 || bf == 6) {
+                        // 统一在尾部写入全拼图(f4)、经验重置次数(f5=9999)、全称号(f6)
+                        bag.skipValue(bwt);
+                    } else {
+                        bag.skipValue(bwt);
+                        outBag.write(baseLoginRes, bFieldStart, bag.pos - bFieldStart);
+                    }
+                }
+                writePbBytesField(outBag, 4, jigsawSaveBytes);
+                writePbVarintField(outBag, 5, 9999L);
+                writePbBytesField(outBag, 6, allTitlesPacked);
+                writePbBytesField(outTop, 2, outBag.toByteArray());
+            } else if (f == 3 && wt == 2) {
+                long len = top.readVarint();
+                if (len < 0 || top.pos + len > top.end) throw new IOException("Stage 越界");
+                int stStart = top.pos;
+                int stEnd = stStart + (int) len;
+                top.pos = stEnd;
+
+                ByteArrayOutputStream outStage = new ByteArrayOutputStream((int) len + allEventChaptersPb.length + 64);
+                PbCursor st = new PbCursor(baseLoginRes, stStart, stEnd);
+                while (st.hasMore()) {
+                    int sFieldStart = st.pos;
+                    long sTag = st.readVarint();
+                    int sf = (int) (sTag >>> 3);
+                    int swt = (int) (sTag & 7);
+                    if (sf == 23) {
+                        st.skipValue(swt);
+                    } else {
+                        st.skipValue(swt);
+                        outStage.write(baseLoginRes, sFieldStart, st.pos - sFieldStart);
+                    }
+                }
+                outStage.write(allEventChaptersPb);
+                writePbBytesField(outTop, 3, outStage.toByteArray());
+            } else {
+                top.skipValue(wt);
+                outTop.write(baseLoginRes, fieldStart, top.pos - fieldStart);
+            }
+        }
+        return outTop.toByteArray();
+    }
+
+    private static byte[] buildAllJigsawSaveBytes() throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(600);
+        for (int jid : ALL_JIGSAW_IDS) {
+            ByteArrayOutputStream rec = new ByteArrayOutputStream(16);
+            writePbVarintField(rec, 1, jid);
+            writePbVarintField(rec, 2, 0xFFFFL);
+            writePbVarintField(rec, 3, 1L);
+            writePbBytesField(out, 1, rec.toByteArray());
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] buildAllTitlesPackedBytes() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(96);
+        for (int tid : ALL_TITLE_IDS) {
+            writePbVarint(out, tid);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] inflateEventChaptersPb() throws IOException {
+        StringBuilder sb = new StringBuilder(5200);
+        for (String part : ALL_EVENT_CHAPTERS_PB_ZLIB_B64) {
+            sb.append(part);
+        }
+        byte[] compressed = decodeBase64(sb.toString());
+        Inflater inflater = new Inflater();
+        try {
+            inflater.setInput(compressed);
+            ByteArrayOutputStream out = new ByteArrayOutputStream(16384);
+            byte[] buf = new byte[4096];
+            while (!inflater.finished()) {
+                int n = inflater.inflate(buf);
+                if (n > 0) {
+                    out.write(buf, 0, n);
+                } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                    break;
+                }
+            }
+            return out.toByteArray();
+        } catch (Exception e) {
+            throw new IOException("解压活动章节表失败: " + e.getMessage(), e);
+        } finally {
+            inflater.end();
+        }
+    }
+
+    /** 零依赖标准 Base64 解码器（兼容 API 24+ 与标准桌面 JVM 单元测试） */
+    private static byte[] decodeBase64(String s) throws IOException {
+        int[] map = new int[128];
+        Arrays.fill(map, -1);
+        for (int i = 0; i < 26; i++) map['A' + i] = i;
+        for (int i = 0; i < 26; i++) map['a' + i] = 26 + i;
+        for (int i = 0; i < 10; i++) map['0' + i] = 52 + i;
+        map['+'] = 62;
+        map['/'] = 63;
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream((s.length() * 3) / 4);
+        int acc = 0;
+        int bits = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '=') break;
+            if (ch <= ' ') continue;
+            int v = (ch < 128) ? map[ch] : -1;
+            if (v < 0) throw new IOException("非法 Base64 字符");
+            acc = (acc << 6) | v;
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out.write((acc >>> bits) & 0xFF);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] upgradeCharacterToMax(byte[] buf, int start, int end, byte[] lbInfoBytes) throws IOException {
+        long cid = 0;
+        long origRank = 0; // LoginRes.pb 中 SSR=0, SR=1, R=2, N=3
+        PbCursor c = new PbCursor(buf, start, end);
+        while (c.hasMore()) {
+            long tag = c.readVarint();
+            int f = (int) (tag >>> 3);
+            int wt = (int) (tag & 7);
+            if (f == 1 && wt == 0) {
+                cid = c.readVarint();
+            } else if (f == 9 && wt == 0) {
+                origRank = c.readVarint();
+            } else {
+                c.skipValue(wt);
+            }
+        }
+
+        long maxRank = origRank + 2L;
+        long maxPot = (origRank >= 2L) ? 6L : 12L;
+        boolean isTwoRoomSpecialSsr = (cid == 10017L || cid == 10025L || cid == 10027L);
+        int rooms;
+        long flag;
+        if (origRank == 3L) {
+            rooms = 0;
+            flag = 1L | 16L; // 17: 拥有 + LimitBreak 解锁
+        } else if (origRank == 2L || isTwoRoomSpecialSsr) {
+            rooms = 2;
+            flag = 1L | 2L | 16L; // 19: 2 调教房 + LimitBreak 解锁
+        } else {
+            rooms = 3;
+            flag = 1L | 2L | 4L | 16L; // 23: 3 调教房 + LimitBreak 解锁
+        }
+        long diff = (origRank <= 1L) ? 2L : 1L;
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream(64);
+        writePbVarintField(out, 1, cid);
+        writePbVarintField(out, 2, flag);
+        writePbVarintField(out, 3, 5L);        // Attachment = 5 (满5宝羁绊)
+        if (rooms > 0) {
+            writePbVarintField(out, 4, rooms); // FemdomLv = 2 或 3
+        }
+        writePbVarintField(out, 7, 60L);       // Lv = 60
+        writePbVarintField(out, 9, maxRank);   // Rank = 满 5 星
+        writePbVarintField(out, 10, maxPot);   // PotentialLv = 12 (SSR/SR) 或 6 (R/N)
+        writePbVarintField(out, 12, diff);     // Diff = 2 (SSR/SR) 或 1 (R/N)
+        writePbBytesField(out, 16, lbInfoBytes);
+        return out.toByteArray();
+    }
+
+    private static void writePbVarint(ByteArrayOutputStream out, long value) {
+        long v = value;
+        while ((v & ~0x7FL) != 0L) {
+            out.write((int) ((v & 0x7FL) | 0x80L));
+            v >>>= 7;
+        }
+        out.write((int) v);
+    }
+
+    private static void writePbVarintField(ByteArrayOutputStream out, int fieldNum, long value) {
+        writePbVarint(out, ((long) fieldNum << 3));
+        writePbVarint(out, value);
+    }
+
+    private static void writePbBytesField(ByteArrayOutputStream out, int fieldNum, byte[] payload) throws IOException {
+        writePbVarint(out, ((long) fieldNum << 3) | 2L);
+        writePbVarint(out, payload.length);
+        out.write(payload);
+    }
+
+    private static void confirmApplyFullUnlockSave(Activity activity) {
+        new AlertDialog.Builder(activity)
+                .setTitle("应用「全角色·全道具·全主线档」？")
+                .setMessage("将写入原版内置全收集存档模板 (LoginRes.pb)：\n"
+                        + "• 全 239 名可收集角色全部解锁\n"
+                        + "• 全 1,161 种道具与养成/调教/造型材料各 9,999,999\n"
+                        + "• 玩家 Lv.60 · VIP 15 · 全货币 9,999,999 · 跳过新手引导\n"
+                        + "• 全部 30 个主线常驻章节全星通关\n\n"
+                        + "写入前会自动备份你当前的存档，可随时恢复。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认应用", (d, w) -> applyFullUnlockSave(activity))
+                .show();
+    }
+
+    private static void applyFullUnlockSave(Activity activity) {
+        try {
+            byte[] template = readAssetBytes(activity, ASSET_FULL_SAVE);
+            SaveSummary check = parseAndValidateSave(template);
+            if (!check.valid) {
+                String msg = "内置全收集模板校验失败: " + check.error;
+                appendLog(msg);
+                showToast(activity, msg);
+                return;
+            }
+            backupCurrentSaveIfPresent(activity);
+            writeBytesAtomically(activity.getFilesDir(), getSaveFile(activity), template);
+            String msg = String.format(Locale.US,
+                    "已应用全收集存档：角色 %d 名 · 道具 %d 种 · 主线 %d 章",
+                    check.charCount, check.itemCount, check.chapterCount);
+            appendLog(msg);
+            showToast(activity, msg);
+            refreshSaveDialogSummary(activity);
+        } catch (Throwable t) {
+            String msg = "应用全收集存档失败: " + t.getMessage();
+            appendLog(msg);
+            showToast(activity, msg);
+        }
+    }
+
+    private static void startExportSave(Activity activity) {
+        File saveFile = getSaveFile(activity);
+        if (!saveFile.isFile() || saveFile.length() <= 0) {
+            showToast(activity, "尚未生成存档，请先进入一次游戏或先应用内置全收集档");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, SAVE_FILE_NAME);
+        try {
+            activity.startActivityForResult(intent, REQ_EXPORT_SAVE);
+        } catch (Throwable t) {
+            appendLog("无法打开存档导出位置: " + t);
+            showToast(activity, "无法打开文件保存器: " + t.getMessage());
+        }
+    }
+
+    private static void handleExportSaveUri(Activity activity, Uri uri) {
+        File saveFile = getSaveFile(activity);
+        if (!saveFile.isFile() || saveFile.length() <= 0) {
+            showToast(activity, "当前没有可导出的存档文件");
+            return;
+        }
+        try {
+            byte[] data = readAllBytes(saveFile);
+            try (OutputStream os = activity.getContentResolver().openOutputStream(uri, "w")) {
+                if (os == null) throw new IOException("无法打开目标输出流");
+                os.write(data);
+                os.flush();
+            }
+            String msg = "存档已导出 (" + formatSizeBytes(data.length) + ")";
+            appendLog(msg + " -> " + uri);
+            showToast(activity, msg);
+        } catch (Throwable t) {
+            String msg = "导出存档失败: " + t.getMessage();
+            appendLog(msg);
+            showToast(activity, msg);
+        }
+    }
+
+    private static void startImportSave(Activity activity) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            activity.startActivityForResult(intent, REQ_IMPORT_SAVE);
+        } catch (Throwable t) {
+            appendLog("无法打开存档选择器: " + t);
+            showToast(activity, "无法打开文件选择器: " + t.getMessage());
+        }
+    }
+
+    private static void handleImportSaveUri(Activity activity, Uri uri) {
+        try {
+            byte[] data;
+            try (InputStream is = activity.getContentResolver().openInputStream(uri)) {
+                if (is == null) throw new IOException("无法读取所选文件");
+                data = readAllBytesBounded(is, MAX_SAVE_BYTES);
+            }
+            SaveSummary s = parseAndValidateSave(data);
+            if (!s.valid) {
+                String msg = "所选文件不是有效的离线存档: " + s.error;
+                appendLog(msg);
+                showToast(activity, msg);
+                return;
+            }
+            new AlertDialog.Builder(activity)
+                    .setTitle("确认导入此存档？")
+                    .setMessage(String.format(Locale.US,
+                            "文件大小：%s\n玩家：%s · Lv.%d · VIP %d\n角色：%d 名 · 道具：%d 种 · 主线：%d 章\n结构校验：通过\n\n导入前会自动备份当前存档。",
+                            formatSizeBytes(data.length),
+                            s.playerName.isEmpty() ? "(默认)" : s.playerName,
+                            s.playerLv, s.vipLv, s.charCount, s.itemCount, s.chapterCount))
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确认导入", (d, w) -> {
+                        try {
+                            backupCurrentSaveIfPresent(activity);
+                            writeBytesAtomically(activity.getFilesDir(), getSaveFile(activity), data);
+                            String ok = String.format(Locale.US,
+                                    "存档已导入：角色 %d 名 · 道具 %d 种 · 主线 %d 章",
+                                    s.charCount, s.itemCount, s.chapterCount);
+                            appendLog(ok);
+                            showToast(activity, ok);
+                            refreshSaveDialogSummary(activity);
+                        } catch (Throwable e) {
+                            String err = "写入导入存档失败: " + e.getMessage();
+                            appendLog(err);
+                            showToast(activity, err);
+                        }
+                    })
+                    .show();
+        } catch (Throwable t) {
+            String msg = "读取导入存档失败: " + t.getMessage();
+            appendLog(msg);
+            showToast(activity, msg);
+        }
+    }
+
+    private static void confirmRestoreLatestBackup(Activity activity) {
+        File backup = getLatestBackupFile(activity);
+        if (!backup.isFile() || backup.length() <= 0) {
+            showToast(activity, "暂无可恢复的自动备份");
+            return;
+        }
+        new AlertDialog.Builder(activity)
+                .setTitle("恢复上次自动备份？")
+                .setMessage("将用备份文件 (" + formatSizeBytes(backup.length()) + ") 还原当前的 offline-save-v1.pb。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认恢复", (d, w) -> {
+                    try {
+                        byte[] data = readAllBytes(backup);
+                        SaveSummary s = parseAndValidateSave(data);
+                        if (!s.valid) {
+                            showToast(activity, "备份文件校验失败: " + s.error);
+                            return;
+                        }
+                        writeBytesAtomically(activity.getFilesDir(), getSaveFile(activity), data);
+                        String ok = String.format(Locale.US,
+                                "已恢复备份：角色 %d 名 · 道具 %d 种 · 主线 %d 章",
+                                s.charCount, s.itemCount, s.chapterCount);
+                        appendLog(ok);
+                        showToast(activity, ok);
+                        refreshSaveDialogSummary(activity);
+                    } catch (Throwable t) {
+                        String err = "恢复备份失败: " + t.getMessage();
+                        appendLog(err);
+                        showToast(activity, err);
+                    }
+                })
+                .show();
+    }
+
+    private static void confirmResetToGrowthSave(Activity activity) {
+        new AlertDialog.Builder(activity)
+                .setTitle("重置为 4 角色初始养成档？")
+                .setMessage("会先自动备份当前存档，然后移除 offline-save-v1.pb。\n下次进入游戏将从原版 4 角色初始养成状态重新开始。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认重置", (d, w) -> {
+                    try {
+                        backupCurrentSaveIfPresent(activity);
+                        File saveFile = getSaveFile(activity);
+                        if (saveFile.exists() && !saveFile.delete()) {
+                            throw new IOException("无法删除现有存档文件");
+                        }
+                        appendLog("已重置为 4 角色初始养成档（原档已备份）");
+                        showToast(activity, "已重置为初始养成档，原档已自动备份");
+                        refreshSaveDialogSummary(activity);
+                    } catch (Throwable t) {
+                        String err = "重置存档失败: " + t.getMessage();
+                        appendLog(err);
+                        showToast(activity, err);
+                    }
+                })
+                .show();
+    }
+
+    private static void backupCurrentSaveIfPresent(Context ctx) throws IOException {
+        File saveFile = getSaveFile(ctx);
+        if (!saveFile.isFile() || saveFile.length() <= 0) {
+            return;
+        }
+        byte[] existing = readAllBytes(saveFile);
+        File backupDir = getSaveBackupDir(ctx);
+        if (!backupDir.isDirectory() && !backupDir.mkdirs()) {
+            throw new IOException("无法创建存档备份目录");
+        }
+        writeBytesAtomically(backupDir, getLatestBackupFile(ctx), existing);
+        String ts = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+        File stamped = new File(backupDir, "save-" + ts + ".pb");
+        writeBytesAtomically(backupDir, stamped, existing);
+        pruneOldStampedBackups(backupDir, 5);
+    }
+
+    private static void pruneOldStampedBackups(File backupDir, int keep) {
+        try {
+            File[] files = backupDir.listFiles((dir, name) ->
+                    name != null && name.startsWith("save-") && name.endsWith(".pb"));
+            if (files == null || files.length <= keep) return;
+            Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            for (int i = keep; i < files.length; i++) {
+                files[i].delete();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void writeBytesAtomically(File parentDir, File target, byte[] data) throws IOException {
+        if (!parentDir.isDirectory() && !parentDir.mkdirs()) {
+            throw new IOException("无法创建目标目录: " + parentDir.getAbsolutePath());
+        }
+        File tmp = new File(parentDir, SAVE_TMP_NAME);
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(data);
+                fos.flush();
+                try {
+                    fos.getFD().sync();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (target.exists() && !target.delete()) {
+                // 在 POSIX 上 renameTo 可直接覆盖，仅作容错
+            }
+            if (!tmp.renameTo(target)) {
+                // fallback: 直接覆盖写
+                try (FileOutputStream fos = new FileOutputStream(target)) {
+                    fos.write(data);
+                    fos.flush();
+                    try {
+                        fos.getFD().sync();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                tmp.delete();
+            }
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete();
+            }
+        }
+    }
+
+    private static byte[] readAssetBytes(Context ctx, String assetPath) throws IOException {
+        try (InputStream is = ctx.getAssets().open(assetPath)) {
+            return readAllBytesBounded(is, MAX_SAVE_BYTES);
+        }
+    }
+
+    private static byte[] readAllBytesBounded(InputStream is, int maxBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int total = 0;
+        int n;
+        while ((n = is.read(buf)) > 0) {
+            total += n;
+            if (total > maxBytes) {
+                throw new IOException("文件超过离线存档 2 MB 上限");
+            }
+            baos.write(buf, 0, n);
+        }
+        return baos.toByteArray();
+    }
+
+    private static String formatSizeBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < MB) return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.US, "%.2f MB", bytes / (double) MB);
+    }
+
+    // ==================== 轻量零依赖 Protobuf 存档校验与摘要解析器 ====================
+
+    private static final class SaveSummary {
+        boolean valid = false;
+        String error = "";
+        long basicId = -1;
+        long bagId = -1;
+        long stageId = -1;
+        long socialId = -1;
+        String playerName = "";
+        long playerLv = 0;
+        long vipLv = 0;
+        int itemCount = 0;
+        int charCount = 0;
+        int maxLvCharCount = 0;
+        int femdomCharCount = 0;
+        int limitBreakCharCount = 0;
+        int jigsawTotalCount = 0;
+        int jigsawUnlockedCount = 0;
+        int titleCount = 0;
+        int chapterCount = 0;
+        int eventChapterCount = 0;
+    }
+
+    private static final class PbCursor {
+        final byte[] buf;
+        int pos;
+        final int end;
+
+        PbCursor(byte[] buf, int start, int end) {
+            this.buf = buf;
+            this.pos = start;
+            this.end = end;
+        }
+
+        boolean hasMore() {
+            return pos < end;
+        }
+
+        long readVarint() throws IOException {
+            long result = 0;
+            int shift = 0;
+            while (pos < end) {
+                int b = buf[pos++] & 0xFF;
+                result |= (long) (b & 0x7F) << shift;
+                if ((b & 0x80) == 0) {
+                    return result;
+                }
+                shift += 7;
+                if (shift > 63) {
+                    throw new IOException("varint 溢出");
+                }
+            }
+            throw new IOException("varint 截断");
+        }
+
+        void skipValue(int wireType) throws IOException {
+            switch (wireType) {
+                case 0:
+                    readVarint();
+                    break;
+                case 1:
+                    if (pos + 8 > end) throw new IOException("fixed64 截断");
+                    pos += 8;
+                    break;
+                case 2:
+                    long len = readVarint();
+                    if (len < 0 || pos + len > end) throw new IOException("长度字段越界");
+                    pos += (int) len;
+                    break;
+                case 5:
+                    if (pos + 4 > end) throw new IOException("fixed32 截断");
+                    pos += 4;
+                    break;
+                default:
+                    throw new IOException("非法 wireType=" + wireType);
+            }
+        }
+    }
+
+    private static SaveSummary parseAndValidateSave(byte[] data) {
+        SaveSummary s = new SaveSummary();
+        if (data == null || data.length == 0) {
+            s.error = "文件为空";
+            return s;
+        }
+        if (data.length > MAX_SAVE_BYTES) {
+            s.error = "超过 2 MB 上限";
+            return s;
+        }
+        try {
+            PbCursor top = new PbCursor(data, 0, data.length);
+            while (top.hasMore()) {
+                long tag = top.readVarint();
+                int field = (int) (tag >>> 3);
+                int wt = (int) (tag & 7);
+                if (field <= 0) {
+                    s.error = "非法字段号 0";
+                    return s;
+                }
+                if (wt == 2 && (field == 1 || field == 2 || field == 3 || field == 4)) {
+                    long len = top.readVarint();
+                    if (len < 0 || top.pos + len > top.end) {
+                        s.error = "子消息越界";
+                        return s;
+                    }
+                    int subStart = top.pos;
+                    int subEnd = subStart + (int) len;
+                    top.pos = subEnd;
+                    if (field == 1) {
+                        parseBasicSection(data, subStart, subEnd, s);
+                    } else if (field == 2) {
+                        parseBagSection(data, subStart, subEnd, s);
+                    } else if (field == 3) {
+                        parseStageSection(data, subStart, subEnd, s);
+                    } else {
+                        parseSocialSection(data, subStart, subEnd, s);
+                    }
+                } else {
+                    top.skipValue(wt);
+                }
+            }
+            if (s.basicId != 1 || s.bagId != 1 || s.stageId != 1 || s.socialId != 1) {
+                s.error = String.format(Locale.US,
+                        "核心区段 Id 异常 (Basic=%d, Bag=%d, Stage=%d, Social=%d，均需为 1)",
+                        s.basicId, s.bagId, s.stageId, s.socialId);
+                return s;
+            }
+            s.valid = true;
+            return s;
+        } catch (Throwable t) {
+            s.error = "Protobuf 格式错误: " + t.getMessage();
+            return s;
+        }
+    }
+
+    private static void parseBasicSection(byte[] data, int start, int end, SaveSummary s) throws IOException {
+        PbCursor c = new PbCursor(data, start, end);
+        while (c.hasMore()) {
+            long tag = c.readVarint();
+            int f = (int) (tag >>> 3);
+            int wt = (int) (tag & 7);
+            if (f == 1 && wt == 0) {
+                s.basicId = c.readVarint();
+            } else if (f == 3 && wt == 2) {
+                long len = c.readVarint();
+                if (len < 0 || c.pos + len > c.end) throw new IOException("Basic.Name 越界");
+                s.playerName = new String(data, c.pos, (int) len, StandardCharsets.UTF_8);
+                c.pos += (int) len;
+            } else if (f == 8 && wt == 0) {
+                s.playerLv = c.readVarint();
+            } else if (f == 9 && wt == 0) {
+                s.vipLv = c.readVarint();
+            } else {
+                c.skipValue(wt);
+            }
+        }
+    }
+
+    private static void parseBagSection(byte[] data, int start, int end, SaveSummary s) throws IOException {
+        PbCursor c = new PbCursor(data, start, end);
+        while (c.hasMore()) {
+            long tag = c.readVarint();
+            int f = (int) (tag >>> 3);
+            int wt = (int) (tag & 7);
+            if (f == 1 && wt == 0) {
+                s.bagId = c.readVarint();
+            } else if (f == 2 && wt == 2) {
+                c.skipValue(wt);
+                s.itemCount++;
+            } else if (f == 3 && wt == 2) {
+                long len = c.readVarint();
+                if (len < 0 || c.pos + len > c.end) throw new IOException("Char 越界");
+                int cStart = c.pos;
+                int cEnd = cStart + (int) len;
+                c.pos = cEnd;
+                s.charCount++;
+                inspectCharStats(data, cStart, cEnd, s);
+            } else if (f == 4 && wt == 2) {
+                long len = c.readVarint();
+                if (len < 0 || c.pos + len > c.end) throw new IOException("JigsawSave 越界");
+                int jStart = c.pos;
+                int jEnd = jStart + (int) len;
+                c.pos = jEnd;
+                inspectJigsawSaveStats(data, jStart, jEnd, s);
+            } else if (f == 6 && wt == 2) {
+                long len = c.readVarint();
+                if (len < 0 || c.pos + len > c.end) throw new IOException("Titles 越界");
+                PbCursor tc = new PbCursor(data, c.pos, c.pos + (int) len);
+                c.pos += (int) len;
+                while (tc.hasMore()) {
+                    tc.readVarint();
+                    s.titleCount++;
+                }
+            } else {
+                c.skipValue(wt);
+            }
+        }
+    }
+
+    private static void inspectCharStats(byte[] data, int start, int end, SaveSummary s) throws IOException {
+        PbCursor c = new PbCursor(data, start, end);
+        boolean isMaxLv = false;
+        boolean hasFemdom = false;
+        boolean hasLb = false;
+        while (c.hasMore()) {
+            long tag = c.readVarint();
+            int f = (int) (tag >>> 3);
+            int wt = (int) (tag & 7);
+            if (f == 4 && wt == 0) {
+                if (c.readVarint() >= 2L) hasFemdom = true;
+            } else if (f == 7 && wt == 0) {
+                if (c.readVarint() >= 60L) isMaxLv = true;
+            } else if (f == 16 && wt == 2) {
+                long len = c.readVarint();
+                if (len < 0 || c.pos + len > c.end) throw new IOException("LimitBreak 越界");
+                if (len > 0) hasLb = true;
+                c.pos += (int) len;
+            } else {
+                c.skipValue(wt);
+            }
+        }
+        if (isMaxLv) s.maxLvCharCount++;
+        if (hasFemdom) s.femdomCharCount++;
+        if (hasLb) s.limitBreakCharCount++;
+    }
+
+    private static void inspectJigsawSaveStats(byte[] data, int start, int end, SaveSummary s) throws IOException {
+        PbCursor c = new PbCursor(data, start, end);
+        while (c.hasMore()) {
+            long tag = c.readVarint();
+            int f = (int) (tag >>> 3);
+            int wt = (int) (tag & 7);
+            if (f == 1 && wt == 2) {
+                long len = c.readVarint();
+                if (len < 0 || c.pos + len > c.end) throw new IOException("JigsawRec 越界");
+                PbCursor r = new PbCursor(data, c.pos, c.pos + (int) len);
+                c.pos += (int) len;
+                s.jigsawTotalCount++;
+                long flag = 0;
+                while (r.hasMore()) {
+                    long rt = r.readVarint();
+                    int rf = (int) (rt >>> 3);
+                    int rwt = (int) (rt & 7);
+                    if (rf == 2 && rwt == 0) {
+                        flag = r.readVarint();
+                    } else {
+                        r.skipValue(rwt);
+                    }
+                }
+                if ((flag & 0xFFFEL) == 0xFFFEL) {
+                    s.jigsawUnlockedCount++;
+                }
+            } else {
+                c.skipValue(wt);
+            }
+        }
+    }
+
+    private static void parseStageSection(byte[] data, int start, int end, SaveSummary s) throws IOException {
+        PbCursor c = new PbCursor(data, start, end);
+        while (c.hasMore()) {
+            long tag = c.readVarint();
+            int f = (int) (tag >>> 3);
+            int wt = (int) (tag & 7);
+            if (f == 1 && wt == 0) {
+                s.stageId = c.readVarint();
+            } else if (f == 2 && wt == 2) {
+                c.skipValue(wt);
+                s.chapterCount++;
+            } else if (f == 23 && wt == 2) {
+                c.skipValue(wt);
+                s.eventChapterCount++;
+            } else {
+                c.skipValue(wt);
+            }
+        }
+    }
+
+    private static void parseSocialSection(byte[] data, int start, int end, SaveSummary s) throws IOException {
+        PbCursor c = new PbCursor(data, start, end);
+        while (c.hasMore()) {
+            long tag = c.readVarint();
+            int f = (int) (tag >>> 3);
+            int wt = (int) (tag & 7);
+            if (f == 1 && wt == 0) {
+                s.socialId = c.readVarint();
+            } else {
+                c.skipValue(wt);
+            }
+        }
     }
 }

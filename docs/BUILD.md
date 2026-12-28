@@ -10,10 +10,10 @@
 
 ## 1. 产物与输入说明
 
-| 文件 | 大小 | 来源 / 分支 | 说明 |
+| 文件 | 大小 | 来源 / 版本 | 说明 |
 |---|---:|---|---|
-| `tkfm-import.apk` | 约 363 MB | `main` 分支构建 / Releases 下载 | **主交付物**。直嵌原版启动页「资源准备」卡片的纯净导入版 |
-| `tkfm-import-fullsave.apk` | 约 363 MB | `fullsave` 分支构建 / Releases 下载 | **存档工具另类版**。在纯净版基础上增加免 Root 存档管理与一键满配生成，与主版同签名 |
+| `tkfm-import-fullsave.apk` | 约 363 MB | `main` 主干构建 / Releases 下载 | **主交付物**。直嵌原版启动页「资源准备」卡片，含离线资源导入与按需使用的免 Root 存档工具 |
+| `tkfm-import.apk` | 约 363 MB | `v1.5-import.2` tag / Releases 下载 | 纯净导入版（不含存档工具），与主交付物同签名 |
 | `tkfm-probe.apk` | 约 363 MB | `--variant probe` 构建 | 可选最小验证包（空 Activity），用于在升级新版本游戏时验证加固策略 |
 | `tkfm-resources.zip` | 约 9.99 GB | **不在本仓库及 Releases 内，需自行准备** | 外置离线资源包，store 模式，根目录 `offline-resources/` |
 
@@ -90,7 +90,8 @@ lib/ 变更文件数               : 0
 
 源码位于 `src/import/com/tkfm/tools/OfflineResourceBridge.java`，零外部依赖（纯 Android SDK API 24+）：
 
-- **原生视觉融合**：在「资源准备」卡片按钮行下方追加 1 行高度 32dp 的深蓝圆角工具栏（`选资源包` / `存储权限` / `删本地包` / `导入日志`）与 1 行紧凑包状态提示（导入中自动隐藏），配色与原版 `g0.I` / `g0.M` 一致，不撑爆原版固定一屏 `E` 布局。
+- **原生视觉融合**：在「资源准备」卡片按钮行下方追加 1 行高度 32dp 的深蓝圆角工具栏（`选资源包` / `存储权限` / `删本地包` / `存档工具` / `导入日志`）与 1 行紧凑包状态提示（导入中自动隐藏），配色与原版 `g0.I` / `g0.M` 一致，不撑爆原版固定一屏 `E` 布局。
+- **免 Root 离线存档工具**：内置零依赖 Protobuf 编解码与校验器，支持读取/写入应用私有目录 `offline-save-v1.pb`（上限 2 MB）、基于内置 `LoginRes.pb` 模板动态生成全满大满贯档或 1 级全收集档、SAF 导出/导入外部 `.pb` 以及每次覆写前的自动备份与一键恢复。
 - **双模式高速解压**：本地可读 `File` 优先走 `ZipFile` 随机访问（毫秒级读目录获知精确总量、秒级跳过已完成文件零无效 IO）；无权限或任意目录走 SAF `ZipInputStream` 流式解压（免权限适配 Android 7 ~ 15+）。
 - **原子写盘与安全防护**：先写 `.tmp` 校验写入字节数后再 `renameTo`，取消或异常自动清理 `.tmp`；严格 `getCanonicalPath()` Zip Slip 防护；跳过未下完的 `.part` 文件并给出提示。
 - **后台保活与并发保护**：`AtomicBoolean` 进程级锁 + `FLAG_KEEP_SCREEN_ON` + `PARTIAL_WAKE_LOCK` + 联动 `V.f()` 返回键保护；导入完成自动清除旧版 `official-resource-download` pending 标记。
