@@ -1,16 +1,21 @@
 # 天下布魔 · 资源导入版 APK — 构建与校验说明
 
+> [!IMPORTANT]
+> **外置文件说明：原版基准安装包（`base.apk`）与约 10 GB 的离线资源包（`tkfm-resources.zip`）均不在本仓库及 Releases 中分发。**
+> 自行复现构建或执行资源校验前，请自行准备好上述本地输入文件。
+
 构建环境参考：JDK 17+ / Python 3.8+ / Android SDK build-tools 34.0.0 / platform android-34 / apktool 2.9.3
 
 ---
 
-## 1. 产物说明
+## 1. 产物与输入说明
 
-| 文件 | 大小 | 说明 |
-|---|---|---|
-| `tkfm-import.apk` | 约 363 MB | **主交付物**。直嵌原版启动页「资源准备」卡片的完整导入版 |
-| `tkfm-probe.apk` | 约 363 MB | 可选最小验证包（空 Activity），用于在升级新版本游戏时验证加固策略 |
-| `tkfm-resources.zip` | 约 9.99 GB | 资源包，store 模式，根目录 `offline-resources/` |
+| 文件 | 大小 | 来源 / 分支 | 说明 |
+|---|---:|---|---|
+| `tkfm-import.apk` | 约 363 MB | `main` 分支构建 / Releases 下载 | **主交付物**。直嵌原版启动页「资源准备」卡片的纯净导入版 |
+| `tkfm-import-fullsave.apk` | 约 363 MB | `fullsave` 分支构建 / Releases 下载 | **存档工具另类版**。在纯净版基础上增加免 Root 存档管理与一键满配生成，与主版同签名 |
+| `tkfm-probe.apk` | 约 363 MB | `--variant probe` 构建 | 可选最小验证包（空 Activity），用于在升级新版本游戏时验证加固策略 |
+| `tkfm-resources.zip` | 约 9.99 GB | **不在本仓库及 Releases 内，需自行准备** | 外置离线资源包，store 模式，根目录 `offline-resources/` |
 
 改造包使用自签密钥签名，**不能与原版共存**，安装前必须卸载原版。
 
