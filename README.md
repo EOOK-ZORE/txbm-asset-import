@@ -28,8 +28,11 @@
 > [!TIP]
 > **另类版本（带存档工具·全满大满贯版）**：如需在启动页免 Root 管理 `offline-save-v1.pb` 及一键应用全 239 角色满配/全调教 CG/全 50 拼图/全 121 活动章节存档，请查看 [`fullsave`](https://github.com/EOOK-ZORE/txbm-asset-import/tree/fullsave) 分支源码，或前往 [v1.5-import.2 Release](https://github.com/EOOK-ZORE/txbm-asset-import/releases/tag/v1.5-import.2) 下载 `tkfm-import-fullsave.apk`。
 
-> [!NOTE]
-> 本仓库仅存放**源码、构建/校验脚本与文档**。约 363 MB 的改造安装包与约 10 GB 的离线资源包不纳入 Git 历史，请前往 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 获取。
+> [!IMPORTANT]
+> **10 GB 离线资源包（`tkfm-resources.zip`）不在本仓库及 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 中分发。**
+> - 本仓库仅存放**源码、构建/校验脚本与文档**；
+> - 约 363 MB 的改造安装包（`tkfm-import.apk` / `tkfm-import-fullsave.apk`）与可选满配存档可前往 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载；
+> - 约 10 GB 的离线资源包（`tkfm-resources.zip`）以及自行构建所需的原版 `base.apk` 请自行通过其他渠道获取并准备。
 
 ---
 
@@ -57,8 +60,8 @@
 
 ### 使用步骤
 
-1. **安装 APK**：从 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载并安装 `tkfm-import.apk`，桌面仅出现原版 **「天下布魔初始养成版」** 图标。
-2. **准备资源包**：将 `tkfm-resources.zip`（约 10 GB）下载或拷贝到手机存储任意位置（建议 `内部存储/Download/`）。
+1. **安装 APK**：从 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载并安装 `tkfm-import.apk`（或带免 Root 存档工具的另类版 `tkfm-import-fullsave.apk`，两版同签名可随时覆盖切换），桌面仅出现原版 **「天下布魔初始养成版」** 图标。
+2. **自行准备 10 GB 离线资源包（不在本仓库与 Releases 内）**：将自行获取的 `tkfm-resources.zip`（约 10 GB，亦支持命名为 `tkfm_resources.zip`）拷贝到手机存储任意位置（建议 `内部存储/Download/`）；若持有的是 `.tar` 格式资源包，可先在电脑端运行 `scripts/tar2zip.py` 转换为 store 模式 zip。
 3. **直接导入资源**：打开游戏，在启动页 **「资源准备」** 区域：
    - **免权限一步导入（推荐）**：直接点击 **「导入资源」**（若未自动找到或未授权，会自动弹出系统文件选择器），选中 `tkfm-resources.zip` 即自动开始导入；也可先点下方 **「选资源包」** 手动指定。
    - **Download 高速续传模式**：将 zip 放在 `内部存储/Download/tkfm-resources.zip` → 点工具栏 **「存储权限」** 授权 → 点 **「导入资源」**（自动走 `ZipFile` 随机读取，中断重来秒跳已完成文件）。
@@ -212,7 +215,14 @@ txbm-asset-import/
 </details>
 
 <details>
-<summary><b>Q4：可以在电脑 x86 安卓模拟器上安装吗？</b></summary>
+<summary><b>Q4：为什么本仓库和 Releases 里没有 10 GB 的 <code>tkfm-resources.zip</code>？</b></summary>
+
+GitHub Releases 单文件大小上限为 2 GB，且本仓库仅维护开源改造代码、构建脚本、文档与改造后的轻量 APK，不托管也不分发游戏本体约 10 GB 的离线资源包。请自行通过其他渠道获取资源包（若为 `.tar` 格式，可用本仓库 `scripts/tar2zip.py` 转为 store 模式 zip）。
+
+</details>
+
+<details>
+<summary><b>Q5：可以在电脑 x86 安卓模拟器上安装吗？</b></summary>
 
 不支持纯 x86 模拟器。原版 APK 仅内置 `arm64-v8a` 原生库，需真机或支持 ARM64 转译的环境。
 

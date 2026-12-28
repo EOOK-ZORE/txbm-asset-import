@@ -1,6 +1,6 @@
 # 天下布魔离线版 · 资源导入版 APK 改造说明（历史设计稿归档）
 
-> **归档说明**：本文档保留最初的需求分析与原型方案记录。最新生产实现已升级为 `ZipFile` 秒级续传 + SAF 免权限选择 + 原子写盘 + 最小补丁一键构建，实际构建与使用请直接参考 [src/import/com/tkfm/tools/ImportActivity.java](../src/import/com/tkfm/tools/ImportActivity.java)、[docs/BUILD.md](BUILD.md) 和 [docs/USAGE.md](USAGE.md)。
+> **归档说明**：本文档保留最初的需求分析与原型方案记录。最新生产实现已升级为「原版 `LicenseActivity` 单界面直嵌 + `ZipFile` 秒级续传 / SAF 免权限选择 + `.prepared.json` 自动同步 + 最小补丁一键构建」，实际构建与使用请直接参考 [src/import/com/tkfm/tools/OfflineResourceBridge.java](../src/import/com/tkfm/tools/OfflineResourceBridge.java)、[docs/BUILD.md](BUILD.md) 和 [docs/USAGE.md](USAGE.md)。另：**约 10 GB 的离线资源包与原版 `base.apk` 不在本仓库及 Releases 中分发**。
 >
 > 原目标：把原版改造成「装好后在手机上点一个按钮，就能把网盘下载的 10G 资源导入进应用私有目录」的版本，全程不需要 root，不需要 adb。
 

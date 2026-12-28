@@ -1,23 +1,30 @@
 # 天下布魔 · 离线资源版 使用说明
 
+> [!IMPORTANT]
+> **资源说明：约 10 GB 的离线资源包（`tkfm-resources.zip`）不在本仓库及 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 中分发。**
+> 请自行通过其他渠道获取并准备好 `tkfm-resources.zip`，再按以下步骤在手机上导入。
+
 一个已经改好的安装包：直接把离线资源导入集成进原版启动页的「资源准备」区域，装好游戏后在手机上就能自助导入 10 GB 离线资源，**不需要 root，不需要 adb，不需要电脑，导入完成即刻就绪，无需二次补齐**。
 
 ---
 
-## 一、包内文件
+## 一、所需文件与版本说明
 
-| 文件 | 大小 | 用途 |
-|---|---|---|
-| `tkfm-import.apk` | 约 363 MB | 游戏本体，已在原版「资源准备」区域内置「导入资源」与本地包管理工具 |
-| `tkfm-resources.zip` | 约 10 GB | 离线资源包，导入时需要 |
+| 文件 | 大小 | 来源说明 | 用途 |
+|---|---:|---|---|
+| `tkfm-import.apk` | 约 363 MB | 从 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载 | **纯净导入版**（`main` 分支），已在原版「资源准备」区域内置「导入资源」与 4 个本地包工具按钮 |
+| `tkfm-import-fullsave.apk`（可选） | 约 363 MB | 从 [Releases](https://github.com/EOOK-ZORE/txbm-asset-import/releases) 下载 | **存档工具另类版**（[`fullsave`](https://github.com/EOOK-ZORE/txbm-asset-import/tree/fullsave) 分支），在纯净版基础上增加第 5 个「存档工具」按钮（免 Root 管理存档 / 一键全满大满贯档） |
+| `tkfm-resources.zip` | 约 10 GB | **不在本仓库及 Releases 内，需自行准备** | store 模式离线资源包，首次导入时需要，导入完成确认正常后可删除释放空间 |
+
+> `tkfm-import.apk` 与 `tkfm-import-fullsave.apk` 使用同一自签名密钥，**可直接互为覆盖切换**，不会丢失已导入的 10 GB 资源与原有存档。
 
 ---
 
 ## 二、安装前准备
 
 - **存储空间**：至少 20 GB 可用。zip 本身 10 GB，解压后还要再占 10 GB（导入完成后可删 zip 释放 10 GB）。
-- **系统版本**：Android 7.0 及以上（minSdk 24），且必须是 **arm64-v8a** 架构。
-- **先卸载原版**：本包签名与原版不同，无法直接覆盖安装。卸载原版会清掉原有存档，请自行确认。（若之前安装的是同一签名密钥签出的旧版 `tkfm-import.apk`，可直接覆盖升级。）
+- **系统版本**：Android 7.0 及以上（`minSdk 24`），且必须是 **arm64-v8a** 架构。
+- **先卸载原版**：本包签名与原版不同，无法直接覆盖安装。卸载原版会清掉原有存档，请自行确认。（若之前安装的是本仓库同一签名密钥签出的旧版 `v1.5-import` 或 `tkfm-import.apk`，可直接覆盖升级。）
 
 ---
 
@@ -25,13 +32,13 @@
 
 ### 1. 安装
 
-卸载手机上的原版天下布魔，然后安装 `tkfm-import.apk`。
+卸载手机上的原版天下布魔，然后安装从 Releases 下载的 `tkfm-import.apk`（如需内置存档工具则安装 `tkfm-import-fullsave.apk`）。
 
 安装完成后，桌面只会出现原版唯一的图标 **「天下布魔初始养成版」**，点开直接进入原版启动页。
 
-### 2. 准备资源包
+### 2. 准备离线资源包（需自行获取）
 
-将 `tkfm-resources.zip`（约 10 GB）下载或拷贝到手机存储任意位置（建议放在 `内部存储/Download/` 下）。
+将自行准备的 `tkfm-resources.zip`（约 10 GB，亦支持文件名 `tkfm_resources.zip`）下载或拷贝到手机存储任意位置（建议放在 `内部存储/Download/` 下）。若你手头的资源包为 `.tar` 格式，请先在电脑端用本仓库 `scripts/tar2zip.py` 转为 store 模式 zip。
 
 ### 3. 在原版「资源准备」区域直接导入
 
@@ -110,6 +117,10 @@
 
 Android 10 默认启用分区存储，直接点 **「选资源包」**（或直接点 **「导入资源」**）通过系统文件选择器选中即可正常导入。
 
+**Q：为什么仓库和 Releases 页面里找不到 10 GB 的 `tkfm-resources.zip`？**
+
+GitHub Releases 单文件限制 2 GB，且本仓库仅提供开源改造代码、构建脚本、文档与改造 APK，**不提供也不分发约 10 GB 的游戏离线资源包**。请自行通过其他渠道准备好 `tkfm-resources.zip`（若获取的是 `.tar` 包，可先在电脑端使用 `scripts/tar2zip.py` 转换）。
+
 **Q：能装到电脑模拟器吗？**
 
 不行。包内只有 `arm64-v8a` 的原生库，纯 x86 模拟器无法运行（支持 ARM64 转译的环境除外）。
@@ -124,5 +135,5 @@ Android 10 默认启用分区存储，直接点 **「选资源包」**（或直�
 | versionName / versionCode | 1.5 / 194 |
 | minSdk / targetSdk | 24 / 34 |
 | 原生库架构 | arm64-v8a |
-| 资源包格式 | store 模式 zip，根目录 `offline-resources/` |
+| 资源包格式（不在本仓库内） | store 模式 zip，根目录 `offline-resources/` |
 | 资源清单 | `offline-resources/.source-manifest.json`（2,626 条） |
